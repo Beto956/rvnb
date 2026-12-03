@@ -14,6 +14,7 @@ import type { PhotoFields } from "@/lib/listing-photos";
 import HostLocationPicker from "./HostLocationPicker";
 import AccommodationFields from "./AccommodationFields";
 import stayStyles from "./stayFields.module.css";
+import { auth } from "@/lib/firebase";
 import { EMPTY_ACCOMMODATION, LISTING_TYPES, isAccommodation, listingType, validateAccommodation, type Accommodation, type ListingType } from "@/lib/listing-types";
 import { amenityProjections, type StayAmenities } from "@/lib/stay-amenities";
 
@@ -41,9 +42,17 @@ export async function geocodeCityState(
   state: string
 ): Promise<GeocodeResult | null> {
   try {
+    // /api/geocode requires a signed-in Firebase user; the server verifies
+    // this token before spending Google Geocoding quota.
+    const idToken = await auth.currentUser?.getIdToken();
+    if (!idToken) return null;
+
     const res = await fetch("/api/geocode", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
       body: JSON.stringify({ city, state }),
     });
 

@@ -33,9 +33,9 @@ export default function SignupPage() {
       });
 
       router.push(role === "host" ? "/host" : "/listings");
-    } catch (e: any) {
+    } catch (e) {
       console.error(e);
-      setMsg(e?.message ?? "Signup failed.");
+      setMsg(e instanceof Error ? e.message : "Signup failed.");
     } finally {
       setSaving(false);
     }

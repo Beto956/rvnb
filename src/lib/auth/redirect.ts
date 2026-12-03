@@ -9,7 +9,7 @@ export async function getUserRole(uid: string): Promise<UserRole> {
   const snap = await getDoc(ref);
 
   // default role if doc missing
-  const role = (snap.exists() ? (snap.data() as any).role : "guest") as UserRole;
+  const role = snap.exists() ? (snap.data() as { role?: unknown }).role : "guest";
   return role === "host" ? "host" : "guest";
 }
 

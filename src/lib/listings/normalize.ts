@@ -27,34 +27,39 @@ export type UiListing = {
   };
 };
 
-function safeHookups(v: any): Hookups {
+function safeHookups(v: unknown): Hookups {
   return v === "Full" || v === "Partial" || v === "None" ? v : "None";
 }
 
-function safePricingType(v: any): PricingType {
+function safePricingType(v: unknown): PricingType {
   return v === "Night" || v === "Weekly" || v === "Monthly" ? v : "Night";
 }
 
-export function normalizeListing(id: string, data: any): UiListing {
-  const title = String(data?.title ?? data?.name ?? "Untitled");
-  const city = String(data?.city ?? "");
-  const state = String(data?.state ?? "");
+export function normalizeListing(
+  id: string,
+  data: Record<string, unknown> | null | undefined
+): UiListing {
+  const d: Record<string, unknown> = data ?? {};
+
+  const title = String(d.title ?? d.name ?? "Untitled");
+  const city = String(d.city ?? "");
+  const state = String(d.state ?? "");
 
   const price =
-    typeof data?.price === "number"
-      ? data.price
-      : typeof data?.pricePerNight === "number"
-      ? data.pricePerNight
+    typeof d.price === "number"
+      ? d.price
+      : typeof d.pricePerNight === "number"
+      ? d.pricePerNight
       : 0;
 
-  const pricingType = safePricingType(data?.pricingType ?? "Night");
+  const pricingType = safePricingType(d.pricingType ?? "Night");
 
   const maxLengthFt =
-    typeof data?.maxLengthFt === "number"
-      ? data.maxLengthFt
+    typeof d.maxLengthFt === "number"
+      ? d.maxLengthFt
       : 0;
 
-  const hookups = safeHookups(data?.hookups);
+  const hookups = safeHookups(d.hookups);
 
   return {
     id,
@@ -65,11 +70,11 @@ export function normalizeListing(id: string, data: any): UiListing {
     pricingType,
     maxLengthFt,
     hookups,
-    amenityTags: Array.isArray(data?.amenityTags) ? data.amenityTags : undefined,
-    environmentTags: Array.isArray(data?.environmentTags) ? data.environmentTags : undefined,
+    amenityTags: Array.isArray(d.amenityTags) ? (d.amenityTags as string[]) : undefined,
+    environmentTags: Array.isArray(d.environmentTags) ? (d.environmentTags as string[]) : undefined,
     amenities:
-      data?.amenities && typeof data.amenities === "object"
-        ? data.amenities
+      d.amenities && typeof d.amenities === "object"
+        ? (d.amenities as UiListing["amenities"])
         : undefined,
   };
 }

@@ -1340,10 +1340,61 @@ test("linked response transaction validates finalized requests and deterministic
   await assert.rejects(() => createLinkedResponseInTransaction(dbAsHost(), "self"), /self response/);
 });
 
-test("anonymous generic opportunities preserve the current creation behavior", async () => {
+function genericOpportunity(overrides = {}) {
+  return {
+    submitterId: users.other.uid,
+    submissionType: "respond_to_request",
+    sourceType: "host_opportunity",
+    sourcePage: "request-spot/respond",
+    status: "new",
+    reviewStage: "submitted",
+    hostingReadiness: "Exploring potential",
+    cityLocation: "Somewhere",
+    stateRegion: "TX",
+    matchCity: "somewhere",
+    matchState: "TX",
+    rvSpotsOffered: "1",
+    rvSpotsCount: 1,
+    spaceDescription: "Flat gravel pad beside the barn.",
+    distanceToArea: "10 minutes",
+    timeFrame: "Not Sure Yet",
+    stayLength: "Not Sure Yet",
+    accessType: "Not Sure Yet",
+    powerOption: "No Power",
+    hasWater: false,
+    hasSewer: false,
+    hasWifi: false,
+    allowsPets: true,
+    fencedArea: false,
+    extraNotes: "",
+    fullName: "Other Person",
+    email: "other@example.com",
+    phone: "",
+    openToCall: false,
+    createdAt: serverTimestamp(),
+    ...overrides,
+  };
+}
+
+test("anonymous generic opportunity creation is denied (regression: unauthenticated write path)", async () => {
   const anonymous = testEnv.unauthenticatedContext().firestore();
-  await assertSucceeds(setDoc(doc(anonymous, "hostOpportunities/generic"), { submissionType: "host_opportunity", cityLocation: "Somewhere" }));
-  await assertFails(getDoc(doc(dbAsOther(), "hostOpportunities/generic")));
+  // Legacy branch previously allowed this exact anonymous write.
+  await assertFails(setDoc(doc(anonymous, "hostOpportunities/generic"), { submissionType: "host_opportunity", cityLocation: "Somewhere" }));
+  // A fully valid payload is still rejected without authentication.
+  await assertFails(setDoc(doc(anonymous, "hostOpportunities/generic-valid"), genericOpportunity()));
+});
+
+test("signed-in generic opportunities require the submitter's own validated payload", async () => {
+  await assertSucceeds(setDoc(doc(dbAsOther(), "hostOpportunities/generic-ok"), genericOpportunity()));
+  // Submitter identity cannot be forged.
+  await assertFails(setDoc(doc(dbAsOther(), "hostOpportunities/generic-forged"), genericOpportunity({ submitterId: users.guest.uid })));
+  // Unvalidated or extra fields are rejected.
+  await assertFails(setDoc(doc(dbAsOther(), "hostOpportunities/generic-extra"), genericOpportunity({ surprise: "field" })));
+  await assertFails(setDoc(doc(dbAsOther(), "hostOpportunities/generic-sparse"), { submissionType: "host_opportunity", cityLocation: "Somewhere" }));
+  await assertFails(setDoc(doc(dbAsOther(), "hostOpportunities/generic-badtype"), genericOpportunity({ rvSpotsCount: "1" })));
+  await assertFails(setDoc(doc(dbAsOther(), "hostOpportunities/generic-badtime"), genericOpportunity({ createdAt: new Date() })));
+  // Still private: no cross-user reads.
+  await assertFails(getDoc(doc(dbAsGuest(), "hostOpportunities/generic-ok")));
 });
 
 test("anonymous linked opportunity creation is denied", async () => {

@@ -84,6 +84,18 @@ export default function ListingsMap({
   // ✅ Active InfoWindow marker id
   const [activeId, setActiveId] = useState<string | null>(null);
 
+  // Open the selected listing's InfoWindow when the card selection changes.
+  // Render-time adjustment replaces setState-in-effect; the pan/zoom effect
+  // below only drives the external Google Map object.
+  const [prevSelectedCardId, setPrevSelectedCardId] = useState<string | null>(null);
+  if (prevSelectedCardId !== (selectedId ?? null)) {
+    setPrevSelectedCardId(selectedId ?? null);
+    const selectedWithCoords = selectedId
+      ? listingsWithCoords.find((x) => x.id === selectedId)
+      : undefined;
+    if (selectedWithCoords) setActiveId(selectedWithCoords.id);
+  }
+
   // ✅ Map ref so we can pan/fit bounds without refactoring
   const mapRef = useRef<google.maps.Map | null>(null);
 
@@ -134,7 +146,6 @@ export default function ListingsMap({
       lng: selectedListingWithCoords.lng as number,
     };
 
-    setActiveId(selectedListingWithCoords.id);
     map.panTo(pos);
 
     const currentZoom = map.getZoom();

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { GoogleMap, Marker, useJsApiLoader } from "@react-google-maps/api";
 
 type LatLng = { lat: number; lng: number };
@@ -36,10 +36,13 @@ export default function HostLocationPicker({
 
   const [pin, setPin] = useState<LatLng | null>(initialValue);
 
-  // keep local pin in sync if parent changes it
-  useEffect(() => {
+  // Keep local pin in sync if parent changes it. Render-time adjustment is the
+  // React-recommended replacement for setState-in-effect prop syncing.
+  const [prevInitial, setPrevInitial] = useState<LatLng | null>(initialValue);
+  if (prevInitial?.lat !== initialValue?.lat || prevInitial?.lng !== initialValue?.lng) {
+    setPrevInitial(initialValue);
     setPin(initialValue);
-  }, [initialValue?.lat, initialValue?.lng]); // safe + stable
+  }
 
   const center = useMemo<LatLng>(() => {
     if (pin) return pin;

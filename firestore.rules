@@ -895,10 +895,55 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // Generic (unlinked) hosting-interest submissions from /request-spot/respond
+    // without a requestId. Creation requires authentication and a fully
+    // whitelisted payload stamped with the submitter's uid; anonymous creation
+    // was removed as a security fix (the legacy branch allowed unauthenticated,
+    // unvalidated writes).
+    function safeGenericOpportunity(data) {
+      return data.keys().hasOnly([
+          'submitterId', 'submissionType', 'sourceType', 'sourcePage',
+          'status', 'reviewStage', 'hostingReadiness',
+          'cityLocation', 'stateRegion', 'matchCity', 'matchState',
+          'rvSpotsOffered', 'rvSpotsCount', 'spaceDescription', 'distanceToArea',
+          'timeFrame', 'stayLength', 'accessType', 'powerOption',
+          'hasWater', 'hasSewer', 'hasWifi', 'allowsPets', 'fencedArea',
+          'extraNotes', 'fullName', 'email', 'phone', 'openToCall', 'createdAt'
+        ])
+        && data.submitterId == request.auth.uid
+        && data.submissionType == 'respond_to_request'
+        && data.sourceType == 'host_opportunity'
+        && data.sourcePage == 'request-spot/respond'
+        && data.status == 'new'
+        && data.reviewStage == 'submitted'
+        && data.hostingReadiness in ['Exploring potential', 'Partial setup available', 'Fully rig-ready spot']
+        && data.cityLocation is string && data.cityLocation.size() >= 1 && data.cityLocation.size() <= 120
+        && data.stateRegion is string && data.stateRegion.size() >= 1 && data.stateRegion.size() <= 40
+        && data.matchCity is string && data.matchCity.size() <= 120
+        && data.matchState is string && data.matchState.size() <= 40
+        && data.rvSpotsOffered is string && data.rvSpotsOffered.size() >= 1 && data.rvSpotsOffered.size() <= 3
+        && data.rvSpotsCount is int && data.rvSpotsCount >= 0 && data.rvSpotsCount <= 99
+        && data.spaceDescription is string && data.spaceDescription.size() >= 1 && data.spaceDescription.size() <= 1200
+        && data.distanceToArea is string && data.distanceToArea.size() <= 160
+        && data.timeFrame is string && data.timeFrame.size() <= 40
+        && data.stayLength is string && data.stayLength.size() <= 40
+        && data.accessType is string && data.accessType.size() <= 40
+        && data.powerOption is string && data.powerOption.size() <= 40
+        && data.hasWater is bool && data.hasSewer is bool && data.hasWifi is bool
+        && data.allowsPets is bool && data.fencedArea is bool
+        && data.extraNotes is string && data.extraNotes.size() <= 1000
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 1 && data.email.size() <= 160
+        && data.phone is string && data.phone.size() <= 40
+        && data.openToCall is bool
+        && data.createdAt == request.time;
+    }
+
     match /hostOpportunities/{docId} {
       allow create: if (
-          !request.resource.data.keys().hasAny(['requestId', 'hostId', 'requesterId'])
-          && request.resource.data.keys().hasAny(['submissionType', 'sourceType'])
+          signedIn()
+          && !request.resource.data.keys().hasAny(['requestId', 'hostId', 'requesterId'])
+          && safeGenericOpportunity(request.resource.data)
         ) || (
           signedIn()
           && isHost()

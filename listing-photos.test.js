@@ -230,6 +230,7 @@ test("shared form saves details before photos, locks duplicate clicks and never 
     "./HostLocationPicker":()=>null,"./ListingPhotoEditor":()=>null,
     "./AccommodationFields":()=>null,
     "./stayFields.module.css":{},
+    "@/lib/firebase":{auth:{currentUser:null}},
     "@/lib/listing-types":load("src/lib/listing-types.ts"),
     "@/lib/stay-amenities":load("src/lib/stay-amenities.ts",{"./listing-types":load("src/lib/listing-types.ts")}),
   });

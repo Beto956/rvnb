@@ -126,6 +126,7 @@ test("shared host form supports each type, preserves photos/prices and dormant f
   const h=harness("src/app/components/HostListingForm.tsx",{
     "./HostLocationPicker":()=>null,"./ListingPhotoEditor":()=>null,"./AccommodationFields":()=>null,
     "./stayFields.module.css":{},
+    "@/lib/firebase":{auth:{currentUser:null}},
     "@/lib/listing-types":types,"@/lib/stay-amenities":amenities,
   });
   const base={...h.module.DEFAULT_LISTING_FORM_VALUES,title:"Demo",city:"Austin",stateCode:"TX",description:"A demo accommodation description.",

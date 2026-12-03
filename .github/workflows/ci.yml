@@ -63,17 +63,18 @@ jobs:
           cache: npm
       - run: npm ci
 
-      # NON-BLOCKING by design: the repo has a known pre-existing lint baseline
-      # (14 errors / 27 warnings on 067bb8e). This step reports the full-repo
-      # counts transparently (log, step summary, ::warning annotation) but does
-      # not fail because of lint findings. The blocking gate is the changed-files
-      # step below. It DOES fail if ESLint itself crashes or is misconfigured
-      # (exit code > 1, or no JSON report produced), since that is not baseline.
-      - name: Full-repo lint (report only; known baseline 14 errors / 27 warnings on 067bb8e)
+      # NON-BLOCKING by design: the repo has a known lint baseline
+      # (0 errors / 23 warnings after the Phase 1 security/stabilization pass).
+      # This step reports the full-repo counts transparently (log, step summary,
+      # ::warning annotation) but does not fail because of lint findings. The
+      # blocking gate is the changed-files step below. It DOES fail if ESLint
+      # itself crashes or is misconfigured (exit code > 1, or no JSON report
+      # produced), since that is not baseline.
+      - name: Full-repo lint (report only; known baseline 0 errors / 23 warnings)
         env:
-          BASELINE_ERRORS: "14"
-          BASELINE_WARNINGS: "27"
-          BASELINE_SHA: "067bb8e"
+          BASELINE_ERRORS: "0"
+          BASELINE_WARNINGS: "23"
+          BASELINE_SHA: "phase-1"
         run: |
           report="${RUNNER_TEMP:-/tmp}/eslint-report.json"
           rm -f "$report"
@@ -133,6 +134,25 @@ jobs:
           printf 'Linting %s changed file(s):\n' "${#files[@]}"; printf '  %s\n' "${files[@]}"
           npx eslint --no-warn-ignored -- "${files[@]}"
 
+  unit-tests:
+    name: Node unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Unit tests
+        # Runs the mocked unit suites only. The Firestore/Storage rules suites
+        # need emulators and run in their own jobs; emulator-dependent cases
+        # inside these suites self-skip.
+        run: npm run test:unit
+
   rules-tests:
     name: Firestore rules tests (emulator, demo project)
     runs-on: ubuntu-latest
@@ -169,3 +189,40 @@ jobs:
         # --project overrides .firebaserc's default (rvnb-latest); the demo- prefix keeps
         # the emulator offline/demo-mode. No login or credentials are used.
         run: npm run test:rules
+
+  storage-rules-tests:
+    name: Storage rules tests (emulator, demo project)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Guard - storage rules tests must target demo-rvnb-listing-photos
+        # Same safety property as the Firestore job: the script must pin the
+        # demo project so the emulator can never target a real project. The
+        # project ID must match the projectId hardcoded in storage.rules.test.js
+        # (cross-service firestore.get() lookups resolve in that namespace).
+        run: |
+          if ! grep -E '"test:rules:storage":.*--project demo-rvnb-listing-photos' package.json; then
+            echo "::error title=Unsafe test:rules:storage::package.json test:rules:storage must contain '--project demo-rvnb-listing-photos'"
+            exit 1
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Cache Firebase emulator binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - name: Storage rules tests
+        # test:rules:storage = firebase emulators:exec --only firestore,storage
+        #   --project demo-rvnb-listing-photos "node --test storage.rules.test.js"
+        run: npm run test:rules:storage

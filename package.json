@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test:unit": "node --test access-control.test.js community.test.js host-growth.test.js listing-photos.test.js listing-ratings.test.js navigation-entrypoints.test.js owner-dashboard.test.js transport.test.js unique-stays.test.js",
     "test:rules": "firebase emulators:exec --only firestore --project demo-rvnb-rules-test \"node --test firestore.rules.test.js\"",
     "test:rules:storage": "firebase emulators:exec --only firestore,storage --project demo-rvnb-listing-photos \"node --test storage.rules.test.js\"",
     "emulators:demo": "firebase emulators:start --only auth,firestore,storage --project demo-rvnb-local"
@@ -14,7 +15,7 @@
   "dependencies": {
     "@react-google-maps/api": "^2.20.8",
     "firebase": "^12.9.0",
-    "next": "16.1.6",
+    "next": "16.5.0",
     "react": "19.2.3",
     "react-dom": "19.2.3"
   },
@@ -29,5 +30,9 @@
     "firebase-tools": "^15.27.0",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "overrides": {
+    "eslint-plugin-react-hooks": "7.0.1",
+    "@grpc/grpc-js": "1.14.7"
   }
 }

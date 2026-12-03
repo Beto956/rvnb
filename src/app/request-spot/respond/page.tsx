@@ -123,6 +123,11 @@ function RespondToRequestContent() {
       setLinkedRequest(null);
       setLinkedRequestLoading(false);
       setLinkedRequestMsg("");
+      // Generic (unlinked) submissions also require a signed-in member:
+      // Firestore rules reject anonymous hosting-interest writes.
+      if (!authLoading && !user) {
+        router.push(`/login?next=${encodeURIComponent("/request-spot/respond")}`);
+      }
       return;
     }
 
@@ -204,6 +209,12 @@ function RespondToRequestContent() {
 
     if (requestId && (!user || !linkedRequest)) {
       setSubmitMsg(linkedRequestMsg || "This request is not ready for a linked response.");
+      return;
+    }
+
+    if (!user) {
+      setSubmitMsg("Please sign in to submit a hosting opportunity.");
+      router.push(`/login?next=${encodeURIComponent("/request-spot/respond")}`);
       return;
     }
 
@@ -329,6 +340,7 @@ function RespondToRequestContent() {
       } else {
         const docRef = await addDoc(collection(db, "hostOpportunities"), {
           ...sharedFields,
+          submitterId: user.uid,
           createdAt: serverTimestamp(),
         });
         setSubmittedOpportunityId(docRef.id);
