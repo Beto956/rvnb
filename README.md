@@ -25,36 +25,152 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
 You can run the app against local Firebase emulators (Auth, Firestore, Storage)
 so signed-in flows can be tested without touching production data.
 
-**Start the emulators** (in one terminal):
+**Start the persistent demonstration** (PowerShell, from this repository):
 
-```bash
-npm run emulators:demo
+```powershell
+Set-Location C:\Users\Betin\rvnb
+npm run demo:start
 ```
 
-This starts Auth (9099), Firestore (8080), and Storage (9199) against the demo
-project `demo-rvnb-local`. Leave it running.
+This single command starts Auth (9099), Firestore (8080), Storage (9199),
+Functions (5001), and Next.js (3000), bound to `127.0.0.1`. It refuses occupied
+ports rather than silently switching to 3001 or reusing another environment.
+It overrides Firebase configuration with synthetic values and fixed project
+`demo-rvnb-local`, clears inherited service-account/token configuration, and
+disables both Maps keys. Maps loaders and external geocoding are explicitly
+disabled in demo mode. Every page displays **RVNB DEMO — Synthetic Data**.
+Demo responses also use a local-only Content Security Policy that blocks
+external scripts and service connections, including production Firebase APIs.
 
-**Run the dev server against the emulators** (in a second terminal), with these
-environment variables set:
+Do not use plain `npm run dev`, `npm start`, or a production build for founder
+inspection: the unchanged `.env.local` contains non-demo configuration.
+The demo launcher overrides it without modifying it. Demo mode rejects
+non-development builds and non-`demo-` Firebase project IDs; unavailable
+emulators cause local service failures, never a production fallback.
 
-```bash
-# Windows PowerShell
-$env:NEXT_PUBLIC_USE_FIREBASE_EMULATORS="true"
-$env:NEXT_PUBLIC_FIREBASE_PROJECT_ID="demo-rvnb-local"
-npm run dev
+### Persistence and stopping
+
+The launcher automatically imports `.firebase-demo` when an export exists.
+Auth accounts, Firestore records (including bookings/private snapshots), and
+Storage objects are exported there every 60 seconds. Firebase also has
+export-on-exit configured. The directory is local-only and Git-ignored.
+Functions code is loaded from the current worktree, not from an export.
+
+Before stopping or restarting, save a current snapshot from a second terminal:
+
+```powershell
+npm run demo:export
 ```
 
-Emulator mode is enabled **only** when all of these hold: `NODE_ENV=development`,
-`NEXT_PUBLIC_USE_FIREBASE_EMULATORS=true`, the app is served from
-`localhost`/`127.0.0.1`, and the project ID starts with `demo-`. If the flag is
-on but any condition is unmet or an emulator is unreachable, the app throws at
-startup and **never falls back to production**. When the flag is off, production
-behavior is unchanged.
+Wait for the snapshot success message, then stop the startup terminal with
+`Ctrl+C`. Restart with `npm run demo:start` and **do not reseed**.
+Explicit export is important on Windows or before terminating a background
+process: forced termination/power loss can lose changes since the last
+successful snapshot, and export-on-exit cannot guarantee recovery then.
+Do not delete `.firebase-demo` or run cleanup during founder inspection.
 
-**Stop the demo environment:** stop the dev server, then press `Ctrl+C` in the
-emulator terminal. To return to production, unset
-`NEXT_PUBLIC_USE_FIREBASE_EMULATORS` (or set it to `false`) and restart the dev
-server with your normal `.env.local` project settings.
+**First initialization only**, if no snapshot exists, populate the synthetic
+demo marketplace from a second terminal after the emulators are ready:
+
+```bash
+npm run demo:seed
+npm run demo:export
+```
+
+The seed creates fictional users, listings, inventory, Request a Spot records,
+and private prospective-host inquiries. It prints local-only test account
+details to that terminal. Do not use real contact details, real property data,
+or real photos in the demo.
+
+### Synthetic listing privacy marker
+
+Current seeds create public listings with `publicPrivacyVersion: 1` and keep
+exact coordinates and arrival details in host-private records. An older
+synthetic snapshot can be upgraded without reseeding with
+`npm run demo:privacy-migrate`. This command is limited to the fixed local demo
+project; it verifies all ten expected public/private listing pairs and changes
+only the privacy marker. It fails closed if the data does not match that
+synthetic contract. The current founder snapshot has already been migrated.
+Export after any migration with `npm run demo:export`.
+
+### Founder walkthrough
+
+The persistent local snapshot is populated for the current walkthrough. Do not
+reseed or clean it just to start the app:
+
+```powershell
+npm run demo:start
+```
+
+Open [http://localhost:3000](http://localhost:3000). Confirm the startup notice
+says the active project is `demo-rvnb-local`; if it does not, stop and check the
+environment before signing in. The app only enables emulator mode on localhost
+with a `demo-` project ID and fails closed rather than falling back to
+production. Do not use production credentials, real personal information,
+property data, gate codes, or live Maps configuration in this walkthrough.
+
+The homepage deliberately previews **three** featured fictional listings.
+[/listings](http://localhost:3000/listings) shows all **ten**, with **ten**
+coordinate-bearing spots and **zero** active filters. "Mapped" describes saved
+approximate coordinates; no live Google map is loaded. State/budget/hookup
+filters can reduce the visible result count.
+
+The previous in-memory emulator had already stopped without an export when
+the founder discrepancy was investigated. Its original booking could not be
+recovered. With founder authorization, all 30 approved fictional records
+(10 listings, 10 requests, 10 private prospective-host inquiries), 10 inventory
+records, 10 private listing documents, public request projections, and 31
+synthetic Auth accounts/profiles were recreated. A **new** approved booking,
+`demo-founder-replacement-booking-01`, links traveler 01 and host 01 to listing
+01 for January 3-6, 2027; it is not the recovered original booking.
+
+Use these synthetic accounts:
+
+| Role | Email |
+|---|---|
+| Traveler | `rvnb-demo-traveler-01@example.test` |
+| Host | `rvnb-demo-host-01@example.test` |
+| Owner review queue | `rvnb-demo-owner-00@example.test` |
+
+On first initialization, `npm run demo:seed` prints a randomly generated,
+local-only shared password in the startup terminal. Existing snapshot account
+passwords are not stored in this repository. Do not reseed or reset the
+populated snapshot to recover credentials; request an authorized local
+credential reset if needed. Do not send real messages or enter real contact
+information, and never copy demo passwords into source control.
+
+| Scenario | Pages / actions | Expected result |
+|---|---|---|
+| Browse and compare stays | `/search` → open a listing such as `/listings/demo-listing-01` | Search filters the synthetic inventory; detail shows known-charge estimates, the refundable deposit separately, variable electricity as unpriced, RV-fit declarations, and approximate public location. No payment is collected. |
+| Host listing and availability | Sign in as Host → `/host` → manage a listing or inspect its calendar | Hosts can create/edit listing details and inspect availability. Use a newly created synthetic listing if you want to save changes; avoid editing seeded records when preserving the baseline matters. |
+| Booking lifecycle | Sign in as Traveler → request available dates on a listing → sign in as Host and approve or decline from `/host` → return to Traveler `/account` | Pending inquiries do not reserve dates. Approval reserves inventory and shows the private arrival section only to approved participants; decline does not reserve dates. Cancellation releases the reservation. All totals remain estimates; no charge or refund occurs. |
+| Request a Spot | Traveler `/request-spot` → Host `/host/opportunities` → Traveler `/account/requests` | The request and linked host response remain participant-scoped. Accepting a response creates a pending booking inquiry; it is not an approved reservation. |
+| Messaging and notifications | Open `/account/messages` from a booking or linked request; use the notification control in the header | Participants can read their conversation and see in-app event notifications. Email/SMS delivery is not part of this demo. |
+| Prospective host | Submit fictional details at `/host-inquiry`; review as Owner at `/owner` | The inquiry is private and owner-reviewable, separate from the paused Host Growth intake. No funding, legal, or eligibility promise is implied. |
+
+Public maps use approximate locations. Do not open manual-pin controls or
+configure a Google Maps key during this no-external-API walkthrough. Saved
+changes persist through the snapshot/import workflow above; avoid the cleanup
+command below while preserving the populated founder demo.
+
+To remove only the deterministic demo records and synthetic accounts, run:
+
+```bash
+npm run demo:clean
+```
+
+Cleanup is intended for an isolated demo emulator. It refuses to delete records
+that do not match the demo ownership markers and expected IDs. Do not run it
+against an emulator containing other local test data.
+
+**Stop the demo environment:** run `npm run demo:export` successfully, then
+press `Ctrl+C` in the startup terminal. Do not switch to production settings
+as part of the founder demonstration.
+
+The final local verification and independent-QA limitations are recorded in
+[`docs/RVNB_MASTER_DEVELOPMENT_PLAN.md`](./docs/RVNB_MASTER_DEVELOPMENT_PLAN.md),
+[`docs/PHASE2_GROK_QA_HANDOFF.md`](./docs/PHASE2_GROK_QA_HANDOFF.md), and
+[`docs/PHASE2_GIT_HANDOFF.md`](./docs/PHASE2_GIT_HANDOFF.md).
 
 ## Learn More
 
