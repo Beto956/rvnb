@@ -66,6 +66,13 @@
 .facts dd { margin: 0; }
 .contact { border-top: 1px solid #29445e; margin-top: 12px; padding-top: 12px; font-size: 12px; overflow-wrap: anywhere; }
 .contact small { display: block; color: #becee3; margin-top: 6px; }
+.responseBooking { margin-top: 14px; padding-top: 12px; border-top: 1px solid #29445e; font-size: 13px; line-height: 1.6; }
+.responseBooking a { color: #59bfff; }
+.responseBooking form { display: grid; gap: 12px; }
+.bookingFields { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; }
+.bookingFields label { display: grid; gap: 5px; color: #cfdbed; font-size: 12px; }
+.bookingFields input { width: 100%; min-width: 0; padding: 8px; border: 1px solid #3b526e; border-radius: 6px; color: #eef5ff; background: #10243a; }
+.page .primary:disabled { cursor: wait; opacity: .65; }
 .empty { padding: 36px 16px; text-align: center; color: #cbd9e9; line-height: 1.6; }
 .page .back { display: inline-block; margin-bottom: 12px; font-size: 13px; }
 .srOnly { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

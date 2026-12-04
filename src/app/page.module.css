@@ -698,6 +698,16 @@
   color: rgba(226, 232, 240, 0.62);
 }
 
+.footerInner nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.footerInner nav a {
+  color: rgba(226, 232, 240, 0.82);
+}
+
 @media (max-width: 1040px) {
   .heroInner { grid-template-columns: 1fr; }
   .heroPanel { max-width: 760px; }

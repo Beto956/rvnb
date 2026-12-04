@@ -74,14 +74,14 @@ test("saved photos cannot be deleted until listing update removes the reference"
   await assertSucceeds(deleteObject(ref(storage("owner"), path)));
 });
 test("Firestore immutable ownership remains enforced", async () => {
-  const ownerDb = env.authenticatedContext("owner").firestore();
+  const ownerDb = env.authenticatedContext("owner", { email_verified: true }).firestore();
   await assertFails(updateDoc(doc(ownerDb, "listings/listing"), { hostId: "other" }));
 });
 test("typed accommodation reuses owner photo uploads and reference-safe cleanup", async () => {
-  const ownerDb = env.authenticatedContext("owner").firestore();
+  const ownerDb = env.authenticatedContext("owner", { email_verified: true }).firestore();
   const listingRef = doc(ownerDb, "listings/listing");
   await assertSucceeds(setDoc(listingRef, {
-    hostId: "owner", listingType: "cabin", title: "Demo cabin", city: "Austin", state: "TX",
+    hostId: "owner", publicPrivacyVersion: 1, listingType: "cabin", title: "Demo cabin", city: "Austin", state: "TX",
     description: "Local emulator fixture only", price: 90, pricingType: "Night", stayAmenities: { wifi: "shared" },
     accommodation: {
       maxGuests: 2, bedrooms: 0, sleepingAreas: 1, bathrooms: 1,

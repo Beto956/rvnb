@@ -129,7 +129,11 @@ export default function MemberProfilePage() {
       setListingsError("");
       try {
         const snap = await getDocs(
-          query(collection(db, "listings"), where("hostId", "==", rawUserId))
+          query(
+            collection(db, "listings"),
+            where("hostId", "==", rawUserId),
+            where("publicPrivacyVersion", "==", 1),
+          )
         );
         setListings(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ListingDoc, "id">) })));
       } catch (e) {
@@ -240,7 +244,11 @@ export default function MemberProfilePage() {
           for (const group of Array.from({ length: Math.ceil(listingIds.length / 10) }, (_, index) => listingIds.slice(index * 10, index * 10 + 10))) {
             try {
               const listingSnap = await getDocs(
-                query(collection(db, "listings"), where(documentId(), "in", group))
+                query(
+                  collection(db, "listings"),
+                  where("publicPrivacyVersion", "==", 1),
+                  where(documentId(), "in", group),
+                )
               );
               listingSnap.docs.forEach((d) => {
                 const listingData = d.data() as { title?: string };

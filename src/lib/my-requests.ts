@@ -9,6 +9,9 @@ export type MyRequest = {
   dates: string;
   rigSummary: string;
   createdAt: number;
+  startDate: string;
+  endDate: string;
+  flexibleDates: boolean;
 };
 
 function dateLabel(value: unknown): string {
@@ -45,6 +48,9 @@ export function normalizeMyRequest(id: string, data: Record<string, unknown>): M
     location, dates: start || end ? `${start || "Arrival not set"} - ${end || "Departure not set"}` : "Dates not set",
     rigSummary: [rigs, hookups].filter(Boolean).join(" · ") || "RV preferences not provided",
     createdAt,
+    startDate: readNonEmptyString(data.startDate),
+    endDate: readNonEmptyString(data.endDate),
+    flexibleDates: data.flexibleDates === true,
   };
 }
 
@@ -77,6 +83,9 @@ export function normalizeHostResponse(id: string, data: Record<string, unknown>)
   const power = readNonEmptyString(data.powerOption);
   return {
     id, hostId: readNonEmptyString(data.hostId),
+    listingId: readNonEmptyString(data.listingId),
+    responseStatus: readNonEmptyString(data.responseStatus),
+    bookingId: readNonEmptyString(data.bookingId),
     name: readNonEmptyString(data.fullName) || "Host",
     location: [readNonEmptyString(data.cityLocation),
       readNonEmptyString(data.stateRegion)].filter(Boolean).join(", ") || "Location not provided",

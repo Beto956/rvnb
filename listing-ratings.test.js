@@ -6,6 +6,14 @@ const ts = require("typescript");
 const vm = require("node:vm");
 const React = require("react");
 const jsx = require("react/jsx-runtime");
+const pricing = require("./functions/pricing-estimate");
+const rvCompatibility = (() => {
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(readFileSync("src/lib/rv-compatibility.ts", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText, { exports });
+  return exports;
+})();
 
 function load(file, dependencies = {}, globals = {}) {
   const compiled = ts.transpileModule(readFileSync(file, "utf8"), {
@@ -21,6 +29,7 @@ function load(file, dependencies = {}, globals = {}) {
 }
 const reviews = load("src/lib/reviews.ts");
 const location = load("src/lib/listing-location.ts");
+const locationPrivacy = load("src/lib/location-privacy.ts");
 const listingTypes = load("src/lib/listing-types.ts");
 function ratingService(firestore = {}) {
   return load("src/lib/listing-ratings.ts", { "./reviews": reviews, "firebase/firestore": firestore });
@@ -216,6 +225,9 @@ test("failed card batches expose retry without presenting a false empty result",
 
 test("map activation opens the corresponding pin, pans, and retains navigation while excluding invalid coordinates", () => {
   const markers=[];const maps=[];const windows=[];
+  const renderComponent=(type,props,key)=>typeof type==="function"
+    ? type(props)
+    : jsx.jsx(type,props,key);
   class Map {
     constructor(){maps.push(this);}setCenter(){}fitBounds(){}getCenter(){return {};}
     setZoom(value){this.zoom=value;}panTo(value){this.pan=value;}
@@ -227,17 +239,20 @@ test("map activation opens the corresponding pin, pans, and retains navigation w
   class InfoWindow {constructor(){windows.push(this);}close(){}setContent(value){this.html=value;}open(value){this.anchor=value.anchor;}}
   class LatLngBounds {extend(){}}
   const h=harness("src/app/components/ListingsMapPanel.tsx",{
+    "react/jsx-runtime":{jsx:renderComponent,jsxs:renderComponent,Fragment:jsx.Fragment},
     "@react-google-maps/api":{useJsApiLoader:()=>({isLoaded:true})},
     "./listingsMapPanel.module.css":{},"@/lib/listing-location":location,
+    "@/lib/location-privacy":locationPrivacy,
   },{process:{env:{NEXT_PUBLIC_GOOGLE_MAPS_API_KEY:"mock-key"}},
     window:{google:{maps:{Map,Marker,InfoWindow,LatLngBounds,event:{trigger:marker=>marker.click?.()}}}},
     ResizeObserver:class{observe(){}disconnect(){}},
   });
-  let props={listings:[listing("zero"),listing("two",{lat:32,lng:-97}),listing("bad",{lat:99})]};
+  let props={listings:[listing("zero",{locationPrecision:"coarse"}),listing("two",{lat:32,lng:-97}),listing("bad",{lat:99})]};
   let tree=h.render(props);h.flush();
   nodes(tree,node=>typeof node.props.ref==="function")[0].props.ref({clientWidth:1000,clientHeight:400});
   h.render(props);h.flush();
   assert.equal(markers.length,2);
+  assert.deepEqual(plain(markers[1].options.position),{lat:32.01,lng:-96.99});
   props={...props,selection:{id:"zero",sequence:1}};
   h.render(props);h.flush();
   assert.deepEqual(plain(maps[0].pan),{lat:0,lng:0});assert.equal(maps[0].zoom,12);
@@ -264,6 +279,9 @@ test("detail header and review section share the complete published query, loadi
     "next/link":"a","next/image":"img","next/navigation":{useParams:()=>({id:currentId})},
     "./listingdetail.module.css":{},"@/lib/firebase":{db:{}},"firebase/firestore":firestore,
     "@/lib/reviews":reviews,"@/lib/listing-ratings":api,"@/lib/listing-location":location,
+    "@/lib/location-privacy":locationPrivacy,
+    "@/lib/pricing-estimate":pricing,
+    "@/lib/rv-compatibility":rvCompatibility,
     "@/app/components/ListingRating":Rating,
     "@/app/components/AccommodationDetails":()=>null,"@/lib/listing-types":listingTypes,
     "@/app/components/ReviewCard":()=>null,"@/app/components/ReviewSummary":()=>null,

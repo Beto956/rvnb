@@ -21,6 +21,7 @@ export type ListingResult = {
   maxLengthFt: number;
   lat?: number;
   lng?: number;
+  locationPrecision?: "coarse";
   displayPriceValue: number | null;
   displayPriceLabel: string;
   photos: string[];

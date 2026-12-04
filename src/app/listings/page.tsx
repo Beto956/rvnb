@@ -9,7 +9,7 @@ import { accommodationRate, isAccommodation, listingType, record, type ListingTy
 import AuthNav from "../components/authnav";
 
 import { db } from "@/lib/firebase";
-import { collection, getDocs } from "firebase/firestore";
+import { collection, getDocs, query, where } from "firebase/firestore";
 
 type Hookups = "Full" | "Partial" | "None";
 type PricingType = "Night" | "Weekly" | "Monthly";
@@ -27,6 +27,7 @@ type ListingDoc = {
   // ✅ ADD: optional map coordinates
   lat?: number;
   lng?: number;
+  locationPrecision?: "coarse";
 
   // OLD
   pricePerNight?: number;
@@ -54,6 +55,7 @@ type ListingUI = {
   // ✅ ADD: optional map coordinates
   lat?: number;
   lng?: number;
+  locationPrecision?: "coarse";
 
   displayPriceValue: number | null;
   displayPriceLabel: string;
@@ -99,6 +101,7 @@ function buildListingUI(id: string, data: ListingDoc): ListingUI {
       maxLengthFt,
       lat,
       lng,
+      locationPrecision: data.locationPrecision === "coarse" ? "coarse" : undefined,
       displayPriceValue: data.price as number,
       displayPriceLabel: normalizePricingLabel(data.pricingType as PricingType),
       photos: listingPhotos(data),
@@ -119,6 +122,7 @@ function buildListingUI(id: string, data: ListingDoc): ListingUI {
     maxLengthFt,
     lat,
     lng,
+    locationPrecision: data.locationPrecision === "coarse" ? "coarse" : undefined,
     displayPriceValue: accommodationMode ? rate.price : oldPrice,
     displayPriceLabel: accommodationMode ? rate.label : "night",
     photos: listingPhotos(data),
@@ -183,7 +187,10 @@ export default async function ListingsPage({
   const selectedMaxPrice = safeMaxPrice(params.maxPrice);
   const selectedSort = normalizeSort(params.sort);
 
-  const snap = await getDocs(collection(db, "listings"));
+  const snap = await getDocs(query(
+    collection(db, "listings"),
+    where("publicPrivacyVersion", "==", 1),
+  ));
 
   const allListings: ListingUI[] = snap.docs.map((docSnap) => {
     const data = docSnap.data() as ListingDoc;

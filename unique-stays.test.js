@@ -5,6 +5,15 @@ const {readFileSync} = require("node:fs");
 const ts = require("typescript");
 const vm = require("node:vm");
 const React = require("react"), jsx = require("react/jsx-runtime");
+const pricing = require("./functions/pricing-estimate");
+const locationPrivacy=load("src/lib/location-privacy.ts");
+const rvCompatibility = (() => {
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(readFileSync("src/lib/rv-compatibility.ts", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText, { exports });
+  return exports;
+})();
 
 function load(file, dependencies={},globals={}) {
   const exports={};
@@ -24,6 +33,12 @@ const discovery=load("src/lib/unique-stays.ts",{
   "./listing-types":types,"./stay-amenities":amenities,"./listing-photos":photos,"./listing-location":location,
 });
 const plain=value=>JSON.parse(JSON.stringify(value));
+const textContent=value=>{
+  if(value===null||value===undefined||typeof value==="boolean")return "";
+  if(typeof value==="string"||typeof value==="number")return String(value);
+  if(Array.isArray(value))return value.map(textContent).join("");
+  return value.props?textContent(value.props.children):"";
+};
 const accommodation=(overrides={})=>({...plain(types.EMPTY_ACCOMMODATION),maxGuests:4,beds:{single:0,double:0,queen:1,king:0,bunk:1,sofa:0},
   rvType:"Travel trailer",rvLengthFt:28,...overrides});
 const listing=(type="cabin",overrides={})=>({
@@ -126,8 +141,10 @@ test("shared host form supports each type, preserves photos/prices and dormant f
   const h=harness("src/app/components/HostListingForm.tsx",{
     "./HostLocationPicker":()=>null,"./ListingPhotoEditor":()=>null,"./AccommodationFields":()=>null,
     "./stayFields.module.css":{},
-    "@/lib/firebase":{auth:{currentUser:null}},
-    "@/lib/listing-types":types,"@/lib/stay-amenities":amenities,
+    "@/lib/firebase":{auth:{currentUser:{emailVerified:true}}},
+    "@/lib/listing-types":types,"@/lib/stay-amenities":amenities,"@/lib/pricing-estimate":pricing,
+    "@/lib/rv-compatibility":rvCompatibility,
+    "@/lib/location-privacy":locationPrivacy,
   });
   const base={...h.module.DEFAULT_LISTING_FORM_VALUES,title:"Demo",city:"Austin",stateCode:"TX",description:"A demo accommodation description.",
     accommodation:accommodation(),stayAmenities:{wifi:"private"},price:123};
@@ -143,32 +160,55 @@ test("shared host form supports each type, preserves photos/prices and dormant f
     assert.equal(submitted.accommodation.maxGuests,4);assert.equal(submitted.maxLengthFt,35);
     const fields=h.module.buildListingFields(submitted);
     assert.equal("hostId" in fields,false);assert.equal("photos" in fields,false);
+    assert.equal("privateAccessInstructions" in fields,false);
     assert.equal("maxLengthFt" in fields,type==="rv_space");
   }
+  const withPrivateInstructions={...base,privateAccessInstructions:"Use gate code 4821."};
+  assert.equal("privateAccessInstructions" in h.module.buildListingFields(withPrivateInstructions),false);
+  assert.match(h.module.validateListingForm({...base,privateAccessInstructions:"x".repeat(2001)}),/Private arrival instructions/);
+  const privateInstructions={...rvCompatibility.EMPTY_RV_COMPATIBILITY,accessInstructions:"Private gate code"};
+  assert.match(h.module.validateListingForm({...base,listingType:"rv_space",rvCompatibility:privateInstructions}),/Private arrival instructions/);
+  assert.equal(h.module.buildListingFields({...base,listingType:"rv_space",rvCompatibility:privateInstructions}).rvCompatibility.accessInstructions,"");
 });
-test("booking panel fixes the offering, validates guests, and writes null weekly totals",async()=>{
-  let writes=[],current=listing("cabin",{pricingType:"Weekly",price:400});
+test("booking panel validates offering and submits trusted inquiry inputs",async()=>{
+  let inquiries=[],current=listing("cabin",{pricingType:"Weekly",price:400});
   const h=harness("src/app/listings/[id]/bookingpaneltemp.tsx",{
-    "next/navigation":{useRouter:()=>({push:()=>{}})},"@/lib/auth-context":{useAuth:()=>({user:{uid:"guest"}})},
+    "next/navigation":{useRouter:()=>({push:()=>{}})},"@/lib/auth-context":{useAuth:()=>({user:{uid:"guest",emailVerified:true}})},
     "@/lib/firebase":{db:{}},"@/lib/listing-types":types,"./listingdetail.module.css":{},
-    "firebase/firestore":{collection:()=>({}),doc:()=>({}),getDoc:async()=>({exists:()=>true,data:()=>current}),
-      addDoc:async(_,data)=>{writes.push(data);},serverTimestamp:()=>"server"},
+    "@/lib/pricing-estimate":pricing,
+    "@/lib/inventory":{fetchAvailability:async()=>[{listingId:"demo",status:"requires_host_confirmation",availableCount:0,
+      resources:[],confirmedAt:null,propertyTimeZone:null,checkedAt:"2099-01-01T00:00:00.000Z"}],
+      createBookingInquiry:async data=>{inquiries.push(data);return data.bookingId;}},
+    "firebase/firestore":{collection:()=>({}),doc:()=>({id:"generated-booking"}),getDoc:async()=>({exists:()=>true,data:()=>current})},
   });
-  const props={listingId:"demo",hostId:"host",nightlyPrice:400,priceLabel:"week",listingType:"cabin",accommodation:accommodation()};
+  const pricingDetails=pricing.normalizePricingDetails({...pricing.normalizePricingDetails(null),electricityMode:"capped",
+    includedElectricityKwh:20,electricityRatePerKwh:.3,refundableDeposit:250,cleaningFee:35,mandatoryFee:12,mandatoryFeeLabel:"Site setup"});
+  current=listing("cabin",{pricingType:"Weekly",price:400,pricing:pricingDetails});
+  const props={listingId:"demo",hostId:"host",nightlyPrice:400,priceLabel:"week",pricing:pricingDetails,petsAllowed:false,listingType:"cabin",accommodation:accommodation()};
   let tree=h.render(props);
   assert.equal(nodes(tree,node=>node.props.label==="🚌 RV Provided").length,0);
   for(const [id,value] of [["booking-check-in","2099-01-01"],["booking-check-out","2099-01-04"],["booking-guests","5"]]) {
     nodes(tree,node=>node.props.id===id)[0].props.onChange({target:{value}});tree=h.render(props);
   }
   const submit=()=>nodes(tree,node=>node.type==="button"&&node.props.children==="Request Booking")[0].props.onClick();
-  await submit();assert.equal(writes.length,0);
+  await submit();assert.equal(inquiries.length,0);
   nodes(tree,node=>node.props.id==="booking-guests")[0].props.onChange({target:{value:"4"}});
-  tree=h.render(props);assert.match(JSON.stringify(tree),/Total to be confirmed by host/);
-  await Promise.all([submit(),submit()]);assert.equal(writes.length,1);
-  assert.equal(writes[0].guestCount,4);assert.equal(writes[0].listingType,"cabin");
-  assert.equal(writes[0].bookingType,"RV_PROVIDED");assert.equal(writes[0].estimatedTotal,null);
+  tree=h.render(props);assert.match(JSON.stringify(tree),/Rent total to be confirmed by host/);
+  nodes(tree,node=>node.props.id==="booking-check-out")[0].props.onChange({target:{value:"2099-01-08"}});
+  tree=h.render(props);
+  const summary=textContent(tree);
+  assert.match(summary,/Base rent \(1 week\): \$400\.00/);
+  assert.match(summary,/Cleaning fee: \$35\.00/);
+  assert.match(summary,/Site setup: \$12\.00/);
+  assert.match(summary,/Estimated known charges:.*\$447\.00/);
+  assert.match(summary,/Electricity includes up to 20 kWh\/night/);
+  assert.match(summary,/Refundable deposit, separate from estimate: \$250\.00/);
+  assert.match(summary,/this is not a final quote/);
+  await Promise.all([submit(),submit()]);assert.equal(inquiries.length,1);
+  assert.equal(inquiries[0].guestCount,4);assert.equal(inquiries[0].listingType,"cabin");
+  assert.equal(inquiries[0].bookingType,"RV_PROVIDED");assert.equal(inquiries[0].listingId,"demo");
   current=listing("host_rv");
-  tree=h.render(props);await submit();assert.equal(writes.length,1);
+  tree=h.render(props);await submit();assert.equal(inquiries.length,1);
 });
 test("unique workspace uses only accommodation query, error/retry and real empty states; URL drives categories",async()=>{
   let params="type=cabin&guests=4",fail=true,captured;
@@ -183,7 +223,7 @@ test("unique workspace uses only accommodation query, error/retry and real empty
   },{URLSearchParams});
   let tree=h.render({});assert.match(JSON.stringify(tree),/Loading Unique Stays/);h.flush();await tick();
   tree=h.render({});assert.equal(nodes(tree,node=>node.props.role==="alert").length,1);
-  assert.deepEqual(plain(captured),["listings",["listingType","in",["host_rv","mobile_home","cabin"]]]);
+  assert.deepEqual(plain(captured),["listings",["publicPrivacyVersion","==",1],["listingType","in",["host_rv","mobile_home","cabin"]]]);
   fail=false;nodes(tree,node=>node.type==="button"&&node.props.children==="Retry listings")[0].props.onClick();
   tree=h.render({});h.flush();await tick();tree=h.render({});
   assert.match(JSON.stringify(tree),/No matching Unique Stays yet/);
@@ -207,20 +247,30 @@ test("detail accommodation has declared beds, shared/private amenity labels and 
 test("host requests and traveler trips retain offering/guests without turning unknown totals into zero",()=>{
   const {renderToStaticMarkup}=require("react-dom/server");
   const Panel=load("src/app/components/HostBookingRequestsPanel.tsx",{
-    "react/jsx-runtime":jsx,"@/lib/listing-types":types,"./hostDashboard.module.css":{},
+    "react/jsx-runtime":jsx,"next/link":"a","@/lib/listing-types":types,"./hostDashboard.module.css":{},
   }).default;
   const row={id:"demo",listingTitle:"Demo cabin",listingType:"cabin",guestCount:4,guestLabel:"Guest request",
     checkInLabel:"Jan 1",checkOutLabel:"Jan 3",nights:2,estimatedTotal:null,status:"pending",note:""};
   const html=renderToStaticMarkup(React.createElement(Panel,{bookings:[row],loading:false,error:"",updatingId:"",onApprove:()=>{},onDecline:()=>{}}));
   assert.match(html,/Cabin.*4 guests/);assert.match(html,/Total to be confirmed by host/);assert.doesNotMatch(html,/\$0/);
+  const variableHtml=renderToStaticMarkup(React.createElement(Panel,{bookings:[{
+    ...row,estimatedTotal:263,estimateStatus:"variable_charges_excluded",refundableDepositCents:5000,
+  }],loading:false,error:"",updatingId:"",onApprove:()=>{},onDecline:()=>{}}));
+  assert.match(variableHtml,/Known charges only; variable electricity or other costs are not included/);
+  assert.match(variableHtml,/Refundable deposit, separate from estimate: \$50\.00/);
   const Trips=load("src/app/account/components/AccountTripsPanel.tsx",{
     react:React,"react/jsx-runtime":jsx,"next/link":"a","../account.module.css":{},"@/lib/listing-types":types,
+    "./BookingAccessInstructions":()=>null,
   }).default;
   const trips=renderToStaticMarkup(React.createElement(Trips,{loading:false,error:"",trips:[{...row,listingId:"demo",
     destination:"Austin, TX",classification:"upcoming",reviewed:false}]}));
   assert.match(trips,/Cabin.*4 guests/);
   const metrics=load("src/app/components/hostDashboardUtils.ts");
   assert.equal(metrics.getLifetimeRevenue([{...row,listingId:"demo",estimatedTotal:null}]),0);
+  assert.equal(metrics.getLifetimeRevenue([
+    {...row,listingId:"demo",estimatedTotal:0.1,estimatedTotalCents:10},
+    {...row,id:"second",listingId:"demo",estimatedTotal:0.2,estimatedTotalCents:20},
+  ]),0.3);
 });
 
 test("demo emulator: canonical listing and inquiry contracts preserve legacy compatibility",{
@@ -229,8 +279,10 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
   const {initializeTestEnvironment,assertSucceeds,assertFails}=require("@firebase/rules-unit-testing");
   const fs=require("firebase/firestore");
   const env=await initializeTestEnvironment({projectId:"demo-rvnb-rules-test",firestore:{rules:readFileSync("firestore.rules","utf8")}});
-  const host=env.authenticatedContext("host").firestore(),other=env.authenticatedContext("other").firestore(),
-    guest=env.authenticatedContext("guest").firestore(),anon=env.unauthenticatedContext().firestore();
+  const host=env.authenticatedContext("host",{email_verified:true}).firestore(),
+    other=env.authenticatedContext("other",{email_verified:true}).firestore(),
+    guest=env.authenticatedContext("guest",{email_verified:true}).firestore(),
+    anon=env.unauthenticatedContext().firestore();
   const ref=(db,id)=>fs.doc(db,"listings",id);
   const inquiry=(type,overrides={})=>({
     listingId:type,hostId:"host",guestId:"guest",listingType:type,
@@ -278,29 +330,16 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
       await assertSucceeds(fs.updateDoc(ref(host,"legacy"),{title:"Legacy title updated"}));
       assert.equal((await fs.getDoc(ref(host,"legacy"))).data().power,"special unknown");
     });
-    await t.test("accommodation inquiries enforce exact offering, integer capacity, public/auth boundaries",async()=>{
-      for(const type of ["host_rv","mobile_home","cabin"])await assertSucceeds(send(guest,type));
-      await assertSucceeds(send(guest,"cabin",{guestCount:1}));
-      await assertSucceeds(send(guest,"cabin",{listingId:"boundary",guestCount:30}));
-      for(const patch of [{guestCount:0},{guestCount:5},{guestCount:1.5},{guestCount:"2"},
-        {listingType:"host_rv"},{bookingType:"RV"},{bookingType:"LAND"},{guestId:"other"},
-        {hostId:"other"},{verified:true},{estimatedTotal:Infinity},{nights:0},{nights:3661},
-        {checkOut:"2098-01-01"},{createdAt:new Date(0)}])await assertFails(send(guest,"cabin",patch));
-      await assertFails(send(anon,"cabin"));await assertFails(send(host,"cabin",{guestId:"host"}));
-      await assertSucceeds(send(guest,"rv_space"));
-    });
-    await t.test("weekly/monthly totals must be null; unsupported choices never create inquiries",async()=>{
+    await t.test("booking inquiries are callable-only for every listing period and type",async()=>{
+      await assertFails(send(guest,"cabin"));
+      await assertFails(send(anon,"cabin"));
+      await assertFails(send(host,"cabin",{guestId:"host"}));
+      await assertFails(send(guest,"rv_space"));
       for(const period of ["Weekly","Monthly"]) {
         await assertSucceeds(fs.updateDoc(ref(host,"cabin"),{pricingType:period}));
-        await assertFails(send(guest,"cabin"));
-        await assertSucceeds(send(guest,"cabin",{estimatedTotal:null,estimateStatus:"host_confirmation_required"}));
+        await assertFails(send(guest,"cabin",{estimatedTotal:null,estimateStatus:"host_confirmation_required"}));
+        await assertFails(send(guest,"cabin",{estimatedTotal:180,estimateStatus:"fixed_estimate"}));
       }
-      const old={listingId:"legacy",hostId:"host",guestId:"guest",status:"pending",bookingType:"RV",createdAt:fs.serverTimestamp()};
-      await assertSucceeds(fs.setDoc(fs.doc(fs.collection(guest,"bookings")),old));
-      await assertSucceeds(fs.setDoc(fs.doc(fs.collection(guest,"bookings")),{...old,bookingType:"LAND"}));
-      await assertFails(fs.setDoc(fs.doc(fs.collection(guest,"bookings")),{...old,bookingType:"RV_PROVIDED"}));
-      await assertFails(send(guest,"rv_space",{bookingType:"LAND"}));
-      await assertFails(send(guest,"land_space",{bookingType:"RV"}));
     });
   } finally {await env.cleanup();}
 });

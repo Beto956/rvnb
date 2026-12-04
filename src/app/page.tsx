@@ -174,6 +174,13 @@ export default function Home() {
               <div className={styles.footerBrandSub}>Recreational Vehicle Nationwide Booking</div>
             </div>
             <div className={styles.footerMeta}>© {new Date().getFullYear()} RVNB - Built for travelers, hosts, and the road ahead.</div>
+            <nav aria-label="Information and support">
+              <Link href="/about">About</Link>
+              <Link href="/faq">FAQ</Link>
+              <Link href="/contact">Contact</Link>
+              <Link href="/privacy">Privacy</Link>
+              <Link href="/terms">Terms</Link>
+            </nav>
           </div>
         </div>
       </footer>

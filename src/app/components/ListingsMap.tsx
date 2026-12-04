@@ -8,6 +8,7 @@ import {
   InfoWindow,
   useJsApiLoader,
 } from "@react-google-maps/api";
+import { approximatePublicCoordinates } from "@/lib/location-privacy";
 
 /**
  * Public listing shape for map rendering.
@@ -24,6 +25,7 @@ export type MapListing = {
   // Phase 1 optional coords (no migration required)
   lat?: number;
   lng?: number;
+  locationPrecision?: "coarse";
 };
 
 type Props = {
@@ -42,7 +44,19 @@ const DEFAULT_CENTER = {
   lng: -98.5795,
 };
 
-export default function ListingsMap({
+export default function ListingsMap(props: Props) {
+  if (process.env.NEXT_PUBLIC_USE_FIREBASE_EMULATORS === "true" ||
+      !process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY) {
+    return (
+      <div role="note" style={{ minHeight: props.height ?? 600, padding: 16 }}>
+        Maps unavailable. Maps are disabled in demo mode or without a configured key.
+      </div>
+    );
+  }
+  return <ConnectedListingsMap {...props} />;
+}
+
+function ConnectedListingsMap({
   listings,
   defaultCenter = DEFAULT_CENTER,
   height = 600,
@@ -61,9 +75,13 @@ export default function ListingsMap({
    * This avoids breaking older listings.
    */
   const listingsWithCoords = useMemo(() => {
-    return listings.filter(
-      (l) => typeof l.lat === "number" && typeof l.lng === "number"
-    );
+    return listings.flatMap((listing) => {
+      if (typeof listing.lat !== "number" || typeof listing.lng !== "number") return [];
+      const location = listing.locationPrecision === "coarse"
+        ? { lat: listing.lat, lng: listing.lng }
+        : approximatePublicCoordinates(listing.lat, listing.lng);
+      return location ? [{ ...listing, ...location }] : [];
+    });
   }, [listings]);
 
   /**

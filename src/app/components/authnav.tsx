@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { useIsOwner } from "@/lib/use-is-owner";
+import NotificationCenter from "./NotificationCenter";
 
 type AuthNavProps = {
   navLinkClassName?: string;
@@ -52,8 +53,12 @@ export default function AuthNav({
 
   return (
     <>
+      <NotificationCenter />
       <Link className={navLinkClassName} href="/account/requests" aria-current={pathname === "/account/requests" ? "page" : undefined}>
         My Requests
+      </Link>
+      <Link className={navLinkClassName} href="/account/messages" aria-current={pathname === "/account/messages" ? "page" : undefined}>
+        Messages
       </Link>
       <Link className={navLinkClassName} href="/host">
         Host Dashboard

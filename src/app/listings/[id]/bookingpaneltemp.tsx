@@ -1,18 +1,18 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  addDoc,
   collection,
   doc,
   getDoc,
-  serverTimestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import styles from "./listingdetail.module.css";
-import { capacity, inquiryBookingType, inquiryEstimate, inquiryNights, isAccommodation, listingTypeLabel, listingType as readListingType, type ListingType } from "@/lib/listing-types";
+import { capacity, inquiryBookingType, inquiryNights, isAccommodation, listingTypeLabel, listingType as readListingType, type ListingType } from "@/lib/listing-types";
+import { createBookingInquiry, fetchAvailability, type ListingAvailability } from "@/lib/inventory";
+import { calculatePricingEstimate, normalizePricingDetails, type PricingDetails } from "@/lib/pricing-estimate";
 
 type BookingType = "RV" | "LAND" | "RV_PROVIDED";
 
@@ -23,20 +23,22 @@ type Props = {
   hostId: string;
   nightlyPrice: number;
   priceLabel: string;
+  pricing: PricingDetails;
+  petsAllowed: boolean;
 };
 
 // Safer parsing: avoids timezone weirdness
 function toDateLocal(yyyyMmDd: string) {
-  return new Date(`${yyyyMmDd}T00:00:00`);
+  return new Date(`${yyyyMmDd}T00:00:00.000Z`);
 }
 
 function addDays(yyyyMmDd: string, days: number) {
   const d = toDateLocal(yyyyMmDd);
-  d.setDate(d.getDate() + days);
+  d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
 
-export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLabel, listingType = null, accommodation = {} }: Props) {
+export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLabel, pricing, petsAllowed, listingType = null, accommodation = {} }: Props) {
   const router = useRouter();
   const { user } = useAuth();
   const [checkIn, setCheckIn] = useState("");
@@ -46,6 +48,12 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [guests, setGuests] = useState(1);
+  const [petCount, setPetCount] = useState(0);
+  const [additionalVehicleCount, setAdditionalVehicleCount] = useState(0);
+  const [availability, setAvailability] = useState<ListingAvailability | null>(null);
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState("");
+  const [requestedResourceId, setRequestedResourceId] = useState("");
   const locked = useRef(false);
   const accommodationMode = isAccommodation(listingType);
   const maximumGuests = capacity({ accommodation });
@@ -61,12 +69,56 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
 
   const nights = useMemo(() => inquiryNights(checkIn, checkOut), [checkIn, checkOut]);
 
-  const estimatedTotal = inquiryEstimate(nightlyPrice, priceLabel, nights);
+  const pricingPeriod = priceLabel === "week" ? "Weekly" : priceLabel === "month" ? "Monthly" : "Night";
+  const estimate = useMemo(() => calculatePricingEstimate({
+    price: nightlyPrice,
+    pricingType: pricingPeriod,
+    nights,
+    checkIn,
+    checkOut,
+    pricing,
+    petCount: Number.isInteger(petCount) ? petCount : 0,
+    additionalVehicleCount: Number.isInteger(additionalVehicleCount) ? additionalVehicleCount : 0,
+  }), [nightlyPrice, pricingPeriod, nights, checkIn, checkOut, pricing, petCount, additionalVehicleCount]);
 
   const minCheckout = useMemo(() => {
     if (!checkIn) return today;
     return addDays(checkIn, 1);
   }, [checkIn, today]);
+
+  useEffect(() => {
+    let active = true;
+    setAvailability(null);
+    setAvailabilityError("");
+    setRequestedResourceId("");
+    if (!checkIn || !checkOut || !nights) {
+      setAvailabilityLoading(false);
+      return () => { active = false; };
+    }
+    if (nights > 90) {
+      setAvailability({
+        listingId,
+        status: "requires_host_confirmation",
+        availableCount: 0,
+        resources: [],
+        confirmedAt: null,
+        propertyTimeZone: null,
+        checkedAt: new Date().toISOString(),
+      });
+      setAvailabilityLoading(false);
+      return () => { active = false; };
+    }
+    setAvailabilityLoading(true);
+    fetchAvailability([listingId], checkIn, checkOut).then((results) => {
+      if (active) setAvailability(results[0] ?? null);
+    }).catch((error: unknown) => {
+      console.error("[RVNB] Booking availability check failed", error);
+      if (active) setAvailabilityError("Availability could not be checked. Retry before sending this inquiry.");
+    }).finally(() => {
+      if (active) setAvailabilityLoading(false);
+    });
+    return () => { active = false; };
+  }, [listingId, checkIn, checkOut, nights]);
 
   async function handleBooking() {
     if (locked.current) return;
@@ -75,6 +127,10 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
     if (!user) {
       setMessage("Please sign in to request dates for this listing.");
       router.push(`/login?next=${encodeURIComponent(`/listings/${listingId}`)}`);
+      return;
+    }
+    if (!user.emailVerified) {
+      setMessage("Verify your email before sending a booking inquiry. Visit your account to resend the verification email.");
       return;
     }
 
@@ -120,6 +176,10 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
     const currentPeriod = typeof current.price === "number" ? current.pricingType : "Night";
     const expectedLabel = currentPeriod === "Night" ? "night" : currentPeriod === "Weekly" ? "week" : currentPeriod === "Monthly" ? "month" : "";
     if (currentRate !== nightlyPrice || expectedLabel !== priceLabel) { setMessage("The rate changed or is incomplete. Refresh before requesting dates."); return; }
+    if (JSON.stringify(normalizePricingDetails(current.pricing)) !== JSON.stringify(pricing)) {
+      setMessage("The listing's fees or electricity terms changed. Refresh before requesting dates.");
+      return;
+    }
 
     if (!listingId) {
       setMessage("Listing id missing. Please refresh.");
@@ -131,20 +191,25 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
       return;
     }
 
-    const start = toDateLocal(checkIn);
-    const end = toDateLocal(checkOut);
-
-    if (!(end > start)) {
+    if (!(checkOut > checkIn)) {
       setMessage("Check-out must be after check-in.");
       return;
     }
-    if (!nights) {
-      setMessage("Choose valid dates, no more than 3,660 nights apart.");
+    if (!nights || nights > 400) {
+      setMessage("Choose valid dates no more than 400 nights apart.");
+      return;
+    }
+    if (!Number.isInteger(petCount) || petCount < 0 || petCount > 10 || (!petsAllowed && petCount > 0)) {
+      setMessage("Enter a valid pet count for this listing.");
+      return;
+    }
+    if (!Number.isInteger(additionalVehicleCount) || additionalVehicleCount < 0 || additionalVehicleCount > 10) {
+      setMessage("Enter a valid additional-vehicle count.");
       return;
     }
 
     // Prevent past check-ins
-    if (toDateLocal(checkIn).getTime() < toDateLocal(today).getTime()) {
+    if (checkIn < today) {
       setMessage("Check-in cannot be in the past.");
       return;
     }
@@ -152,22 +217,41 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
     // Optional: keep notes small & clean (prevents giant messages)
     const cleanNote = note.trim().slice(0, 500);
 
+      if (nights <= 90) {
+        let freshAvailability: ListingAvailability;
+        try {
+          const results = await fetchAvailability([listingId], checkIn, checkOut);
+          if (!results[0]) throw new Error("The availability response was empty.");
+          freshAvailability = results[0];
+          setAvailability(freshAvailability);
+        } catch (error) {
+          console.error("[RVNB] Booking availability refresh failed", error);
+          setMessage("Availability could not be checked. Please retry before sending this inquiry.");
+          return;
+        }
+        if (freshAvailability.status === "unavailable") {
+          setMessage("No confirmed inventory is available for those dates. Choose other dates or contact the host.");
+          return;
+        }
+        if (requestedResourceId && !freshAvailability.resources.some((resource) => resource.id === requestedResourceId)) {
+          setMessage("That space is no longer available for these dates. Choose another option.");
+          return;
+        }
+      }
+
       // Pending inquiries do not reserve dates; host approval is authoritative.
-      await addDoc(collection(db, "bookings"), {
+      await createBookingInquiry({
+        bookingId: doc(collection(db, "bookings")).id,
         listingId,
-        guestId: user.uid,
-        hostId: listingOwnerId,
         checkIn,
         checkOut,
         bookingType: offeredBookingType,
         ...(listingType ? { listingType } : {}),
         ...(accommodationMode ? { guestCount: guests } : {}),
-        nights,
-        estimatedTotal,
-        estimateStatus: estimatedTotal === null ? "host_confirmation_required" : "nightly_estimate",
+        ...(requestedResourceId ? { requestedInventoryResourceId: requestedResourceId } : {}),
+        petCount,
+        additionalVehicleCount,
         note: cleanNote || "",
-        status: "pending",
-        createdAt: serverTimestamp(),
       });
 
       setMessage("✅ Date inquiry sent. The host must approve it before the stay is confirmed.");
@@ -175,6 +259,8 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
       setCheckOut("");
       setBookingType("RV");
       setNote("");
+      setPetCount(0);
+      setAdditionalVehicleCount(0);
     } catch (err: unknown) {
       console.error(err);
       setMessage("❌ Could not submit date inquiry.");
@@ -196,6 +282,14 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
 
       <div className={styles.bookingBreakdown}>
         Listed rate: <b>${nightlyPrice} / {priceLabel}</b>. No automatic RV surcharge.
+        {pricing.cleaningFee > 0 && <div>Mandatory cleaning fee: ${pricing.cleaningFee.toFixed(2)}</div>}
+        {pricing.mandatoryFee > 0 && <div>{pricing.mandatoryFeeLabel}: ${pricing.mandatoryFee.toFixed(2)}</div>}
+        {pricing.refundableDeposit > 0 && <div>Refundable deposit (separate): ${pricing.refundableDeposit.toFixed(2)}</div>}
+        {pricing.petFee > 0 && <div>Optional pet fee: ${pricing.petFee.toFixed(2)} per pet</div>}
+        {pricing.additionalVehicleFee > 0 && <div>Optional additional-vehicle fee: ${pricing.additionalVehicleFee.toFixed(2)} per vehicle</div>}
+        {pricing.electricityMode === "included" ? <div>Electricity: included</div>
+          : pricing.electricityMode === "capped" ? <div>Electricity: {pricing.includedElectricityKwh} kWh/night included; usage above the cap is variable at ${pricing.electricityRatePerKwh.toFixed(2)}/kWh.</div>
+            : <div>Electricity: variable or not confirmed; final usage charges require host confirmation.</div>}
       </div>
 
       <div className={styles.bookingFields}>
@@ -237,6 +331,22 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
             Select a check-in date first to unlock check-out.
           </div>
         )}
+
+        {checkIn && checkOut && <div className={styles.bookingSub} role="status" aria-live="polite">
+          {availabilityLoading ? "Checking confirmed availability…" : availabilityError ? availabilityError :
+            availability?.status === "available" ? `Available when checked${availability.confirmedAt ? `; host inventory confirmed ${new Date(availability.confirmedAt).toLocaleDateString()}` : ""}. Host approval is still required.` :
+              availability?.status === "unavailable" ? "No confirmed inventory is available for these dates." :
+                availability?.status === "requires_host_confirmation" ? "Availability requires host confirmation. The inquiry will not reserve dates." : "Availability will be checked when both dates are selected."}
+        </div>}
+        {availability?.status === "available" && availability.resources.length > 1 && <div className={styles.bookingFields}>
+          <label className={styles.label} htmlFor="booking-space">Preferred space (optional)</label>
+          <select id="booking-space" value={requestedResourceId} onChange={(event) => setRequestedResourceId(event.target.value)} className={styles.input}>
+            <option value="">Host selects available inventory</option>
+            {availability.resources.map((resource) => <option key={resource.id} value={resource.id}>
+              {resource.label}{resource.availableCount > 1 ? ` (${resource.availableCount} available)` : ""}
+            </option>)}
+          </select>
+        </div>}
       </div>
 
       {!listingType ? <fieldset className={styles.bookingTypes}>
@@ -259,6 +369,18 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
         <input id="booking-guests" type="number" min={1} max={maximumGuests ?? undefined} step={1} value={Number.isNaN(guests) ? "" : guests} onChange={event => setGuests(event.target.value === "" ? NaN : Number(event.target.value))} className={styles.input} disabled={saving || maximumGuests === null} />
         {maximumGuests === null && <p className={styles.bookingSub}>The host has not declared guest capacity. Inquiries are unavailable until it is supplied.</p>}
       </div>}
+      {petsAllowed && (
+        <div className={styles.bookingFields}>
+          <label htmlFor="booking-pets" className={styles.label}>Pets{pricing.petFee > 0 ? ` (${pricing.petFee.toFixed(2)} per pet)` : ""}</label>
+          <input id="booking-pets" type="number" min={0} max={10} step={1} value={Number.isNaN(petCount) ? "" : petCount} onChange={(event) => setPetCount(event.target.value === "" ? NaN : Number(event.target.value))} className={styles.input} />
+        </div>
+      )}
+      {pricing.additionalVehicleFee > 0 && (
+        <div className={styles.bookingFields}>
+          <label htmlFor="booking-extra-vehicles" className={styles.label}>Additional vehicles ({pricing.additionalVehicleFee.toFixed(2)} each)</label>
+          <input id="booking-extra-vehicles" type="number" min={0} max={10} step={1} value={Number.isNaN(additionalVehicleCount) ? "" : additionalVehicleCount} onChange={(event) => setAdditionalVehicleCount(event.target.value === "" ? NaN : Number(event.target.value))} className={styles.input} />
+        </div>
+      )}
 
       {/* Note to host */}
       <div className={styles.bookingFields}>
@@ -282,8 +404,25 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
         Nights: <strong>{nights}</strong>
         {nights > 0 && (
           <>
-            {" "}
-            {estimatedTotal === null ? "Total to be confirmed by host" : <> · Estimated total: <strong>${estimatedTotal}</strong></>}
+            {estimate.baseRent !== null && <div>Base rent ({estimate.periods} {estimate.periodLabel}{estimate.periods === 1 ? "" : "s"}): ${estimate.baseRent.toFixed(2)}</div>}
+            {estimate.cleaningFee !== null && estimate.cleaningFee > 0 && <div>Cleaning fee: ${estimate.cleaningFee.toFixed(2)}</div>}
+            {estimate.mandatoryFee !== null && estimate.mandatoryFee > 0 && <div>{estimate.mandatoryFeeLabel || "Mandatory fee"}: ${estimate.mandatoryFee.toFixed(2)}</div>}
+            {estimate.petFee !== null && estimate.petFee > 0 && <div>Pet fees: ${estimate.petFee.toFixed(2)}</div>}
+            {estimate.additionalVehicleFee !== null && estimate.additionalVehicleFee > 0 && <div>Additional vehicle fees: ${estimate.additionalVehicleFee.toFixed(2)}</div>}
+            {estimate.estimatedTotal === null
+              ? <div>Rent total to be confirmed by host</div>
+              : <div>Estimated known charges: <strong>${estimate.estimatedTotal.toFixed(2)}</strong></div>}
+            {estimate.electricityMode === "included" && <div>Electricity is included in the listed pricing.</div>}
+            {estimate.electricityMode === "capped" && (estimate.includedElectricityKwh > 0
+              && estimate.electricityRatePerKwh !== null && estimate.electricityRatePerKwh > 0
+              ? <div>Electricity includes up to {estimate.includedElectricityKwh} kWh/night; additional usage at ${estimate.electricityRatePerKwh.toFixed(2)}/kWh is variable.</div>
+              : <div>Electricity cap and any overage rate require host confirmation.</div>)}
+            {estimate.electricityMode === "metered" && (estimate.electricityRatePerKwh !== null && estimate.electricityRatePerKwh > 0
+              ? <div>Metered electricity is variable at ${estimate.electricityRatePerKwh.toFixed(2)}/kWh and is not included in the estimate.</div>
+              : <div>Metered electricity charges require host confirmation.</div>)}
+            {estimate.electricityMode === "unconfirmed" && <div>Electricity billing terms are not confirmed.</div>}
+            {estimate.requiresHostConfirmation && <div>Some costs are variable or require host confirmation; this is not a final quote.</div>}
+            {estimate.refundableDeposit !== null && estimate.refundableDeposit > 0 && <div>Refundable deposit, separate from estimate: ${estimate.refundableDeposit.toFixed(2)}</div>}
           </>
         )}
       </div>
@@ -291,7 +430,7 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
       <button
         type="button"
         onClick={handleBooking}
-        disabled={saving || (accommodationMode && maximumGuests === null)}
+        disabled={saving || availabilityLoading || Boolean(availabilityError) || availability?.status === "unavailable" || (accommodationMode && maximumGuests === null)}
         className={styles.primaryAction}
       >
         {saving ? "Sending inquiry..." : "Request Booking"}

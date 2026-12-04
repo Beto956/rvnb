@@ -42,6 +42,7 @@ test("homepage keeps boxed hero options without duplicate small buttons", () => 
       "next/navigation": { usePathname: () => "/", useRouter: () => ({}) },
       "@/lib/auth-context": { useAuth: () => ({ user: signedIn ? { uid: "demo-user" } : null, loading: false }) },
       "@/lib/use-is-owner": { useIsOwner: () => ({ isOwner: false, loading: false, error: "", retry: () => {}, refreshClaim: () => {} }) },
+      "./NotificationCenter": () => null,
     }).default;
     const html = render(load("src/app/page.tsx", dependencies).default);
     const hero = html.slice(html.indexOf('aria-labelledby="home-hero-title"'), html.indexOf("</section>"));
@@ -141,6 +142,7 @@ test("signed-out and signed-in Search navigation retain Unique Stays and existin
       "next/navigation": { usePathname: () => "/search", useRouter: () => ({}) },
       "@/lib/auth-context": { useAuth: () => ({ user: signedIn ? { uid: "demo-user" } : null, loading: false, logout: async () => {} }) },
       "@/lib/use-is-owner": { useIsOwner: () => ({ isOwner: false, loading: false, error: "", retry: () => {}, refreshClaim: () => {} }) },
+      "./NotificationCenter": () => null,
     }).default;
     const html = render(AuthNav);
     for (const href of signedIn ? ["/account", "/account/requests", "/host"] : ["/login", "/signup"]) {
@@ -154,6 +156,7 @@ test("signed-out and signed-in Search navigation retain Unique Stays and existin
     "next/navigation": { usePathname: () => "/search", useRouter: () => ({}) },
     "@/lib/auth-context": { useAuth: () => ({ user: { uid: "demo-owner" }, loading: false, logout: async () => {} }) },
     "@/lib/use-is-owner": { useIsOwner: () => ({ isOwner: true, loading: false, error: "", retry: () => {}, refreshClaim: () => {} }) },
+    "./NotificationCenter": () => null,
   }).default;
   assert.ok(render(OwnerNav).includes('href="/owner"'), "owner link must appear with the claim");
 });
@@ -172,4 +175,75 @@ test("dashboard accommodation entry reuses the authorized form without unsupport
   assert.match(form, /Object\.entries\(LISTING_TYPES\)/);
   const types = load("src/lib/listing-types.ts");
   for (const offering of ["rv_space", "host_rv", "mobile_home", "cabin"]) assert.ok(types.LISTING_TYPES[offering]);
+});
+
+test("account owner shortcut keeps its own row clear of the stats cards", () => {
+  const page = readFileSync("src/app/account/page.tsx", "utf8");
+  // Shortcut stays owner-gated and renders before the stats row.
+  assert.match(page, /\{isOwner && \(/);
+  const shortcutIndex = page.indexOf("styles.ownerShortcut");
+  const statsIndex = page.indexOf("<AccountStatsRow");
+  assert.ok(shortcutIndex !== -1 && statsIndex !== -1 && shortcutIndex < statsIndex);
+
+  const css = readFileSync("src/app/account/account.module.css", "utf8");
+  // Wide layouts: the shortcut takes over the -48px banner-overlap slot with
+  // clear spacing below, and the stats grid must not pull up into it.
+  assert.match(css, /\.ownerShortcut\s*\{[^}]*margin:\s*-48px 0 18px/);
+  assert.match(css, /@media \(min-width: 1101px\) \{\s*\.container:has\(> \.ownerShortcut\) > \.statsGrid \{\s*margin-top: 0;/);
+  // Narrow layouts drop the overlap entirely.
+  const narrow = css.slice(css.indexOf("@media (max-width: 1100px)"));
+  assert.match(narrow, /\.ownerShortcut\s*\{\s*margin-top: 0;/);
+});
+
+test("traveler trips distinguish estimates, unresolved charges, and refundable deposits", () => {
+  const listingTypes = load("src/lib/listing-types.ts");
+  const Panel = load("src/app/account/components/AccountTripsPanel.tsx", {
+    "@/lib/listing-types": listingTypes,
+    "./BookingAccessInstructions": () => null,
+  }).default;
+  const trip = {
+    listingType: "host_rv", guestCount: 2, id: "booking-1", listingId: "listing-1",
+    listingTitle: "Demo RV space", destination: "Austin, TX", checkInLabel: "Jan 1",
+    checkOutLabel: "Jan 3", nights: 2, estimatedTotalCents: 12345,
+    estimateStatus: "variable_charges_excluded", refundableDepositCents: 5000,
+    bookingStatus: "approved", classification: "upcoming", reviewed: false,
+  };
+  const html = render(Panel, {
+    loading: false, error: "", trips: [trip, { ...trip, id: "booking-2",
+      estimatedTotalCents: null, estimateStatus: "host_confirmation_required",
+      refundableDepositCents: null }], cancellingId: "", actionMessage: "", onCancel: () => {},
+  });
+  assert.match(html, /Known charges estimate: \$123\.45 \(not a final quote\)/);
+  assert.match(html, /Refundable deposit, separate from the estimate: \$50\.00/);
+  assert.match(html, /Variable charges are not included; confirm them with the host/);
+  assert.match(html, /Complete pricing estimate requires host confirmation/);
+  assert.doesNotMatch(html, /\$0\.00/);
+});
+
+test("public map coordinates are coarse and never expose an exact grid-aligned pin", () => {
+  const { approximatePublicCoordinates } = load("src/lib/location-privacy.ts");
+  const approximate = approximatePublicCoordinates(30.2672, -97.7431);
+  assert.equal(approximate.lat, 30.27);
+  assert.equal(approximate.lng, -97.74);
+
+  const aligned = approximatePublicCoordinates(30, -97);
+  assert.equal(aligned.lat, 30.01);
+  assert.equal(aligned.lng, -96.99);
+  assert.notEqual(aligned.lat, 30);
+  assert.notEqual(aligned.lng, -97);
+
+  assert.equal(approximatePublicCoordinates(91, 0), null);
+  assert.equal(approximatePublicCoordinates(0, -181), null);
+});
+
+test("private arrival instructions are never requested or rendered for non-approved trips", () => {
+  const access = load("src/app/account/components/BookingAccessInstructions.tsx", {
+    "@/lib/auth-context": { useAuth: () => ({ user: { uid: "traveler-1" } }) },
+    "@/lib/firebase": { db: {} },
+    "firebase/firestore": { doc: () => ({}), getDoc: () => { throw new Error("must not fetch"); } },
+  }).default;
+  for (const status of ["pending", "declined", "cancelled"]) {
+    const html = render(access, { bookingId: "booking-1", status });
+    assert.equal(html, "");
+  }
 });

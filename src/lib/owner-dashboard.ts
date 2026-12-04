@@ -263,6 +263,63 @@ export function normalizeOwnerReviewReport(id: string, data: Record<string, unkn
   };
 }
 
+export type OwnerMessageReport = {
+  id: string;
+  conversationId: string;
+  messageId: string;
+  reporterId: string;
+  reason: string;
+  details: string;
+  status: string;
+  resolutionNote: string;
+  createdAt: number;
+};
+
+export function normalizeOwnerMessageReport(id: string, data: Record<string, unknown>): OwnerMessageReport {
+  return {
+    id,
+    conversationId: readNonEmptyString(data.conversationId),
+    messageId: readNonEmptyString(data.messageId),
+    reporterId: readNonEmptyString(data.reporterId),
+    reason: readNonEmptyString(data.reason) || "unknown",
+    details: readNonEmptyString(data.details),
+    status: readNonEmptyString(data.status) || "unknown",
+    resolutionNote: readNonEmptyString(data.resolutionNote),
+    createdAt: timestampMs(data.createdAt),
+  };
+}
+
+export type OwnerProspectiveHostInquiry = {
+  id: string;
+  ownerId: string;
+  contactEmail: string;
+  displayName: string;
+  city: string;
+  region: string;
+  propertyType: string;
+  message: string;
+  status: string;
+  createdAt: number;
+};
+
+export function normalizeOwnerProspectiveHostInquiry(
+  id: string,
+  data: Record<string, unknown>,
+): OwnerProspectiveHostInquiry {
+  return {
+    id,
+    ownerId: readNonEmptyString(data.ownerId),
+    contactEmail: readNonEmptyString(data.contactEmail),
+    displayName: readNonEmptyString(data.displayName),
+    city: readNonEmptyString(data.city),
+    region: readNonEmptyString(data.region),
+    propertyType: readNonEmptyString(data.propertyType) || "unknown",
+    message: readNonEmptyString(data.message),
+    status: readNonEmptyString(data.status) || "unknown",
+    createdAt: timestampMs(data.createdAt),
+  };
+}
+
 export type OwnerReportedContent = {
   title: string;
   body: string;

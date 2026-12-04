@@ -282,7 +282,9 @@
   align-items: center;
   gap: 14px;
   padding: 14px 18px;
-  margin-bottom: 18px;
+  /* Takes over the banner-overlap slot from .statsGrid so the stat cards
+     keep their own row below the shortcut instead of overlapping it. */
+  margin: -48px 0 18px;
   border-radius: 16px;
   background: linear-gradient(135deg, rgba(59, 130, 246, 0.18), rgba(245, 158, 11, 0.1));
   border: 1px solid rgba(96, 165, 250, 0.4);
@@ -318,6 +320,14 @@
   margin-left: auto;
   font-size: 1.1rem;
   color: #93c5fd;
+}
+
+/* The -48px banner overlap only exists on wide layouts; when the owner
+   shortcut occupies that slot, the stats grid must not pull up into it. */
+@media (min-width: 1101px) {
+  .container:has(> .ownerShortcut) > .statsGrid {
+    margin-top: 0;
+  }
 }
 
 .statCard {
@@ -935,6 +945,10 @@
   .statsGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     margin-top: 24px;
+  }
+
+  .ownerShortcut {
+    margin-top: 0;
   }
 
   .cardGrid {

@@ -98,6 +98,9 @@ function HostOpportunitiesContent() {
                     <strong>{item.requestId}</strong>
                   </div>
                 ) : null}
+                {item.requestId && item.submissionType === "respond_to_request" ? (
+                  <p><Link href={`/account/messages?responseId=${encodeURIComponent(item.id)}`}>Message requester privately</Link></p>
+                ) : null}
 
                 <div className={styles.row}>
                   <span>Spots:</span>

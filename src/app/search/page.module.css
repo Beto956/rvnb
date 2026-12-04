@@ -129,6 +129,7 @@
 .price { text-align: right; flex-shrink: 0; max-width: 45%; font-size: 12px; color: var(--muted); }
 .price strong { font-size: 23px; color: #f4f8ff; font-weight: 600; }
 .price span { display: block; }
+.priceNote { display: block; max-width: 220px; margin-top: 3px; font-size: 10px; line-height: 1.35; }
 .listingTags { display: flex; flex-wrap: wrap; gap: 6px; }
 .listingTags span { border: 1px solid #344f67; padding: 3px 9px; border-radius: 20px; color: #d0dfef; font-size: 11px; }
 .listingDetails { border-top: 1px solid var(--line); padding-top: 12px; }

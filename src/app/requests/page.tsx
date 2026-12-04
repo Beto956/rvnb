@@ -49,6 +49,7 @@ type SpotRequest = {
   requesterId?: string;
   createdAt?: Timestamp;
   finalizedAt?: Timestamp;
+  moreThanOneRv?: boolean;
 };
 
 type FilterMode =
@@ -68,6 +69,31 @@ function RequestsDashboardContent() {
   const [selectedRequest, setSelectedRequest] = useState<SpotRequest | null>(
     null
   );
+  const [additionalRvProfiles, setAdditionalRvProfiles] = useState<Array<Record<string, unknown>>>([]);
+  const [profilesLoading, setProfilesLoading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    if (!selectedRequest?.id || selectedRequest.moreThanOneRv !== true) {
+      setAdditionalRvProfiles([]);
+      setProfilesLoading(false);
+      return () => { active = false; };
+    }
+    setProfilesLoading(true);
+    getDocs(collection(db, "spotRequestPublic", selectedRequest.id, "additionalRvs"))
+      .then((snapshot) => {
+        if (active) setAdditionalRvProfiles(snapshot.docs.map((profile) => {
+          const value = profile.data().profile;
+          return value && typeof value === "object" ? value as Record<string, unknown> : {};
+        }));
+      })
+      .catch((error: unknown) => {
+        console.error("[RVNB] Public additional RV profiles could not be loaded", error);
+        if (active) setAdditionalRvProfiles([]);
+      })
+      .finally(() => { if (active) setProfilesLoading(false); });
+    return () => { active = false; };
+  }, [selectedRequest?.id, selectedRequest?.moreThanOneRv]);
 
   useEffect(() => {
     async function loadRequests() {
@@ -406,6 +432,19 @@ function RequestsDashboardContent() {
                   )}
                 />
               </DetailSection>
+
+              {selectedRequest.moreThanOneRv === true && <DetailSection title="Additional RV profiles">
+                {profilesLoading ? <p role="status">Loading additional RV profiles…</p> :
+                  additionalRvProfiles.length ? additionalRvProfiles.map((profile, index) => <div key={index}>
+                    <h4>RV {index + 2}</h4>
+                    <Info label="Rig Type" value={String(profile.rigType || "Not listed")} />
+                    <Info label="Rig Length" value={profile.rigLength ? `${String(profile.rigLength)} ft` : "Not listed"} />
+                    <Info label="Hookups" value={String(profile.hookupsPreference || "Not listed")} />
+                    <Info label="Pull Through" value={String(profile.pullThroughPreference || "Not listed")} />
+                    <Info label="Laundry" value={String(profile.laundryNeed || "Not listed")} />
+                    <Info label="Pets" value={String(profile.petsTraveling ?? "Not listed")} />
+                  </div>) : <p>{selectedRequest.rvDetails || "No additional RV profiles were provided."}</p>}
+              </DetailSection>}
 
               <DetailSection title="Team / Employer">
                 <Info

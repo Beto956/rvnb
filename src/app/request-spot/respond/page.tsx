@@ -7,12 +7,16 @@ import {
   addDoc,
   collection,
   doc,
+  getDocs,
   getDoc,
-  runTransaction,
+  limit,
+  query,
   serverTimestamp,
+  where,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
+import { submitLinkedSpotResponse } from "@/lib/request-spot";
 import {
   createLinkedResponseId,
   isFinalizedOpenRequest,
@@ -83,6 +87,9 @@ function RespondToRequestContent() {
   const [linkedRequest, setLinkedRequest] = useState<LinkedRequestState | null>(null);
   const [linkedRequestLoading, setLinkedRequestLoading] = useState(Boolean(requestId));
   const [linkedRequestMsg, setLinkedRequestMsg] = useState("");
+  const [ownedListings, setOwnedListings] = useState<{ id: string; label: string }[]>([]);
+  const [ownedListingsState, setOwnedListingsState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [selectedListingId, setSelectedListingId] = useState("");
 
   const [hostingReadiness, setHostingReadiness] =
     useState<HostingReadinessOption>("Exploring potential");
@@ -202,6 +209,43 @@ function RespondToRequestContent() {
     };
   }, [authLoading, requestId, router, user]);
 
+  useEffect(() => {
+    let active = true;
+    if (!requestId || authLoading || !user || !linkedRequest) {
+      setOwnedListings([]);
+      setOwnedListingsState("idle");
+      setSelectedListingId("");
+      return;
+    }
+
+    setOwnedListingsState("loading");
+    getDocs(query(
+      collection(db, "listings"),
+      where("hostId", "==", user.uid),
+      limit(50),
+    )).then((snapshot) => {
+      if (!active) return;
+      const listings = snapshot.docs.map((entry) => {
+        const data = entry.data();
+        const title = readNonEmptyString(data.title) || readNonEmptyString(data.name) || "RV space";
+        const location = [readNonEmptyString(data.city), readNonEmptyString(data.state)].filter(Boolean).join(", ");
+        return { id: entry.id, label: `${title}${location ? ` · ${location}` : ""}` };
+      });
+      setOwnedListings(listings);
+      setSelectedListingId((current) => listings.some((listing) => listing.id === current)
+        ? current : listings[0]?.id || "");
+      setOwnedListingsState("ready");
+    }).catch((error: unknown) => {
+      console.error("[RVNB] Host response listing lookup failed", error);
+      if (active) {
+        setOwnedListings([]);
+        setOwnedListingsState("error");
+      }
+    });
+
+    return () => { active = false; };
+  }, [authLoading, linkedRequest, requestId, user]);
+
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setSubmitAttempted(true);
@@ -209,6 +253,10 @@ function RespondToRequestContent() {
 
     if (requestId && (!user || !linkedRequest)) {
       setSubmitMsg(linkedRequestMsg || "This request is not ready for a linked response.");
+      return;
+    }
+    if (requestId && !selectedListingId) {
+      setSubmitMsg("Choose one of your listings to link to this host response.");
       return;
     }
 
@@ -256,6 +304,7 @@ function RespondToRequestContent() {
 
     try {
       const sharedFields = {
+        ...(requestId ? { listingId: selectedListingId } : {}),
         submissionType: "respond_to_request",
         sourceType: "host_opportunity",
         sourcePage: "request-spot/respond",
@@ -299,44 +348,8 @@ function RespondToRequestContent() {
           throw new Error("This linked response is missing verified ownership information.");
         }
 
-        const requestRef = doc(db, "spotRequestPublic", requestId);
-        const responseRef = doc(db, "hostOpportunities", safeResponseId);
-        await runTransaction(db, async (transaction) => {
-          const requestSnap = await transaction.get(requestRef);
-          const responseSnap = await transaction.get(responseRef);
-
-          if (responseSnap.exists()) {
-            throw new Error("You already responded to this request.");
-          }
-          if (!requestSnap.exists()) {
-            throw new Error("We couldn't find that request. No response was submitted.");
-          }
-
-          const request = requestSnap.data() as LinkedRequestState;
-          const requesterId = readNonEmptyString(request.requesterId);
-          if (!requesterId) {
-            throw new Error("This request has no verified owner and cannot receive a linked response.");
-          }
-          if (requesterId === user.uid) {
-            throw new Error("You cannot respond to your own request as a host.");
-          }
-          if (!isFinalizedOpenRequest(request)) {
-            throw new Error("This request is not open for host responses.");
-          }
-
-          transaction.set(responseRef, {
-            ...sharedFields,
-            requestId,
-            hostId: user.uid,
-            requesterId,
-            status: "new",
-            reviewStage: "submitted",
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        });
-
-        setSubmittedOpportunityId(safeResponseId);
+        const responseId = await submitLinkedSpotResponse(requestId, sharedFields);
+        setSubmittedOpportunityId(responseId);
       } else {
         const docRef = await addDoc(collection(db, "hostOpportunities"), {
           ...sharedFields,
@@ -441,22 +454,37 @@ function RespondToRequestContent() {
                   <h2 className={styles.sectionTitle}>Opportunity Submitted</h2>
                 </div>
 
-                <p className={styles.helperText}>
-                  Your space has been sent to RVNB for review. We&apos;ll
-                  evaluate your location, setup, and readiness to determine
-                  whether it may support current or future RV requests in
-                  limited-inventory areas.
-                </p>
+                {requestId ? (
+                  <p className={styles.helperText}>
+                    Your response has been sent to the requester. It is an offer to discuss a stay, not a confirmed reservation.
+                  </p>
+                ) : (
+                  <>
+                    <p className={styles.helperText}>
+                      Your space has been sent to RVNB for review. We&apos;ll
+                      evaluate your location, setup, and readiness to determine
+                      whether it may support current or future RV requests in
+                      limited-inventory areas.
+                    </p>
 
-                <p className={styles.helperText}>
-                  Stronger or more developed setups may also help inform future
-                  hosting or listing opportunities.
-                </p>
+                    <p className={styles.helperText}>
+                      Stronger or more developed setups may also help inform future
+                      hosting or listing opportunities.
+                    </p>
+                  </>
+                )}
 
                 {submittedOpportunityId ? (
                   <div className={styles.statusMessage}>
                     Submission ID: <strong>{submittedOpportunityId}</strong>
                   </div>
+                ) : null}
+                {requestId && submittedOpportunityId ? (
+                  <p className={styles.helperText}>
+                    <Link href={`/account/messages?responseId=${encodeURIComponent(submittedOpportunityId)}`}>
+                      Message the requester privately
+                    </Link>
+                  </p>
                 ) : null}
 
                 <div className={styles.submitWrap}>
@@ -488,6 +516,28 @@ function RespondToRequestContent() {
                   <div className={styles.sectionHeader}>
                     <h2 className={styles.sectionTitle}>Hosting Readiness</h2>
                   </div>
+
+                  {requestId && (
+                    <div className={styles.field}>
+                      <label className={styles.label} htmlFor="linked-listing">Listing for this offer</label>
+                      <p className={styles.helperText}>
+                        Choose a listing you manage. The traveler can use it to create a booking inquiry; accepting never confirms or reserves a stay.
+                      </p>
+                      {ownedListingsState === "loading" ? <p role="status">Loading your listings...</p> :
+                        ownedListingsState === "error" ? <p role="alert">Your listings could not be loaded. Refresh and try again.</p> :
+                          ownedListings.length === 0 ? <p role="status">You need an existing listing before you can link this response. <Link href="/host/listings/new">Create a listing</Link></p> :
+                            <select
+                              className={styles.select}
+                              id="linked-listing"
+                              value={selectedListingId}
+                              onChange={(event) => setSelectedListingId(event.target.value)}
+                              disabled={ownedListingsState !== "ready"}
+                              required
+                            >
+                              {ownedListings.map((listing) => <option key={listing.id} value={listing.id}>{listing.label}</option>)}
+                            </select>}
+                    </div>
+                  )}
 
                   <p className={styles.helperText}>
                     Start with your readiness level. You can be exploratory,

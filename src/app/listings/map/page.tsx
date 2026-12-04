@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import styles from "./page.module.css";
-import { collection, getDocs, limit, orderBy, query } from "firebase/firestore";
+import { collection, getDocs, limit, orderBy, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import type { MapListing } from "@/app/components/ListingsMap";
 
@@ -25,6 +25,7 @@ type ListingDoc = {
   // ✅ Phase 1 additive fields (optional; no migration required)
   lat?: number;
   lng?: number;
+  locationPrecision?: "coarse";
 };
 
 export default function ListingsMapPage() {
@@ -47,7 +48,12 @@ export default function ListingsMapPage() {
 
       try {
         // ✅ Public listings view (no ownership filtering here)
-        const q = query(collection(db, "listings"), orderBy("createdAt", "desc"), limit(200));
+        const q = query(
+          collection(db, "listings"),
+          where("publicPrivacyVersion", "==", 1),
+          orderBy("createdAt", "desc"),
+          limit(200),
+        );
         const snap = await getDocs(q);
 
         const rows: MapListing[] = snap.docs.map((d) => {
@@ -61,6 +67,7 @@ export default function ListingsMapPage() {
             pricingType: data.pricingType,
             lat: typeof data.lat === "number" ? data.lat : undefined,
             lng: typeof data.lng === "number" ? data.lng : undefined,
+            locationPrecision: data.locationPrecision === "coarse" ? "coarse" : undefined,
           };
         });
 

@@ -19,6 +19,9 @@ import ReviewSummary from "@/app/components/ReviewSummary";
 import BookingPanel from "./bookingpaneltemp";
 import ListingPhotoGallery from "../../components/ListingPhotoGallery";
 import { listingPhotos, type PhotoFields } from "@/lib/listing-photos";
+import { normalizePricingDetails, type PricingDetails } from "@/lib/pricing-estimate";
+import { normalizeRvCompatibility, type RvCompatibility } from "@/lib/rv-compatibility";
+import { approximatePublicCoordinates } from "@/lib/location-privacy";
 
 type Hookups = "Full" | "Partial" | "None";
 type PricingType = "Night" | "Weekly" | "Monthly";
@@ -45,9 +48,13 @@ type ListingDoc = PhotoFields & {
   pricePerNight?: number;
   price?: number;
   pricingType?: PricingType;
+  pricing?: unknown;
+  petsAllowed?: boolean;
+  rvCompatibility?: unknown;
 
   lat?: number;
   lng?: number;
+  locationPrecision?: "coarse";
 
   geocodeAddress?: string;
   placeId?: string;
@@ -68,6 +75,8 @@ type ListingUI = {
 
   displayPriceValue: number | null;
   displayPriceLabel: string;
+  pricing: PricingDetails;
+  rvCompatibility: RvCompatibility;
 
   power: string;
   water: string;
@@ -116,6 +125,8 @@ function buildListingUI(id: string, data: ListingDoc): ListingUI {
   const placeId = (data.placeId ?? "").toString().trim() || undefined;
 
   const accommodationMode = isAccommodation(data.listingType);
+  const pricing = normalizePricingDetails(data.pricing);
+  const rvCompatibility = normalizeRvCompatibility(data.rvCompatibility);
   const rate = accommodationRate(data);
   const hasNewPrice = typeof data.price === "number" && (!accommodationMode || (Number.isFinite(data.price) && data.price >= 0));
   const hasNewPricingType =
@@ -136,6 +147,8 @@ function buildListingUI(id: string, data: ListingDoc): ListingUI {
       maxLengthFt,
       displayPriceValue: data.price as number,
       displayPriceLabel: normalizePricingLabel(data.pricingType as PricingType),
+      pricing,
+      rvCompatibility,
       power,
       water,
       sewer,
@@ -164,6 +177,8 @@ function buildListingUI(id: string, data: ListingDoc): ListingUI {
     maxLengthFt,
     displayPriceValue: accommodationMode ? rate.price : oldPrice,
     displayPriceLabel: accommodationMode ? rate.label : "night",
+    pricing,
+    rvCompatibility,
     power,
     water,
     sewer,
@@ -404,7 +419,10 @@ export default function ListingDetailPage() {
   const mapsUrl = useMemo(() => {
     if (!listing) return "";
     if (!hasListingCoordinates(listing)) return "";
-    return buildGoogleMapsUrl(listing.lat, listing.lng, listing.placeId);
+    const location = listing.raw.locationPrecision === "coarse"
+      ? { lat: listing.lat, lng: listing.lng }
+      : approximatePublicCoordinates(listing.lat, listing.lng);
+    return location ? buildGoogleMapsUrl(location.lat, location.lng) : "";
   }, [listing]);
 
   const listingReviewSummary = useMemo(() => summarizeRatings(reviews.map((review) => ({ rating: review.rating }))), [reviews]);
@@ -514,6 +532,7 @@ export default function ListingDetailPage() {
           <div className={styles.priceBox}>
             <div className={styles.priceValue}>{listing.displayPriceValue === null ? "Rate not provided" : `$${listing.displayPriceValue}`}</div>
             <div className={styles.priceLabel}>{listing.displayPriceLabel ? `per ${listing.displayPriceLabel}` : "Billing period not provided"}</div>
+            <div className={styles.priceLabel}>Listed base rate. Additional fees, deposits, or variable utilities may apply; date estimates appear below.</div>
           </div>
         </div>
 
@@ -608,6 +627,17 @@ export default function ListingDetailPage() {
                 </div>
               </div>
 
+              <div className={styles.features}>
+                <div className={styles.featureRow}><span className={styles.featureKey}>RV types confirmed</span><span className={styles.featureVal}>{listing.rvCompatibility.rvTypesAllowed.length ? listing.rvCompatibility.rvTypesAllowed.join(", ") : "Not confirmed"}</span></div>
+                <div className={styles.featureRow}><span className={styles.featureKey}>Maximum height / width</span><span className={styles.featureVal}>{listing.rvCompatibility.maxHeightFt ?? "Unknown"} / {listing.rvCompatibility.maxWidthFt ?? "Unknown"} ft</span></div>
+                <div className={styles.featureRow}><span className={styles.featureKey}>Entrance clearance</span><span className={styles.featureVal}>{listing.rvCompatibility.entranceClearanceFt === null ? "Not confirmed" : `${listing.rvCompatibility.entranceClearanceFt} ft`}</span></div>
+                <div className={styles.featureRow}><span className={styles.featureKey}>Road and site access</span><span className={styles.featureVal}>{listing.rvCompatibility.roadSurface} · {listing.rvCompatibility.siteAccess.replace("_", " ")}</span></div>
+                <div className={styles.featureRow}><span className={styles.featureKey}>Additional vehicle spaces</span><span className={styles.featureVal}>{listing.rvCompatibility.additionalParkingSpaces ?? "Not confirmed"}</span></div>
+                <div className={styles.featureRow}><span className={styles.featureKey}>Turning limitations</span><span className={styles.featureVal}>{listing.rvCompatibility.turningLimitations || "Not confirmed"}</span></div>
+                <div className={styles.featureRow}><span className={styles.featureKey}>Step-free entrance (host-described)</span><span className={styles.featureVal}>{listing.rvCompatibility.stepFreeEntrance === "unknown" ? "Not confirmed" : listing.rvCompatibility.stepFreeEntrance === "available" ? "Available" : "Unavailable"}</span></div>
+              </div>
+              {listing.rvCompatibility.restrictions && <p className={styles.note}>Restrictions: {listing.rvCompatibility.restrictions}</p>}
+
               <div className={styles.note}>
                 Ask the host for approach, parking, and hookup details if you need extra arrival context.
               </div>
@@ -665,42 +695,18 @@ export default function ListingDetailPage() {
               <h2 className={styles.cardTitle}>Location</h2>
 
               <div className={styles.locationStatusRow}>
-                <span className={styles.locationStatusLabel}>Location details</span>
+                <span className={styles.locationStatusLabel}>Approximate location (~1 km)</span>
                 <span className={hasCoords ? styles.locationBadgeExact : styles.locationBadgeSoft}>
-                  {hasCoords ? "Host-selected location" : "Location not mapped yet"}
+                  {hasCoords ? "Approximate host-selected location" : "Location not mapped yet"}
                 </span>
               </div>
 
-              {listing.geocodeAddress ? (
-                <p className={styles.paragraph} style={{ marginTop: 10 }}>
-                  {listing.geocodeAddress === "MANUAL_PIN" ? "Host-selected map location." : <><b>Saved address:</b> {listing.geocodeAddress}</>}
-                </p>
-              ) : (
-                <p className={styles.paragraph} style={{ marginTop: 10 }}>
-                  <b>Address:</b> Not provided.
-                </p>
-              )}
+              <p className={styles.paragraph} style={{ marginTop: 10 }}>
+                Exact arrival location is shared only with approved booking participants.
+              </p>
 
               {hasCoords ? (
                 <>
-                  <div className={styles.features} style={{ marginTop: 10 }}>
-                    <div className={styles.featureRow}>
-                      <div className={styles.featureLeft}>
-                        <AmenityIcon symbol="📍" />
-                        <span className={styles.featureKey}>Latitude</span>
-                      </div>
-                      <span className={styles.featureVal}>{listing.lat}</span>
-                    </div>
-
-                    <div className={styles.featureRow}>
-                      <div className={styles.featureLeft}>
-                        <AmenityIcon symbol="🧭" />
-                        <span className={styles.featureKey}>Longitude</span>
-                      </div>
-                      <span className={styles.featureVal}>{listing.lng}</span>
-                    </div>
-                  </div>
-
                   <div className={styles.locationActions}>
                     <a
                       href={mapsUrl}
@@ -739,6 +745,8 @@ export default function ListingDetailPage() {
               hostId={listing.hostId}
               nightlyPrice={listing.displayPriceValue}
               priceLabel={listing.displayPriceLabel}
+              pricing={listing.pricing}
+              petsAllowed={listing.raw.petsAllowed === true}
               listingType={listing.listingType}
               accommodation={record(listing.raw.accommodation)}
             /> : <section className={styles.bookingCard}><h2 className={styles.bookingTitle}>Rate information incomplete</h2><p className={styles.bookingSub}>The host must provide a valid rate and billing period before date inquiries are available.</p></section>}

@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { collection, doc, getCountFromServer, getDoc, getDocs, query, where } from "firebase/firestore";
 import { useAuth } from "@/lib/auth-context";
 import { db } from "@/lib/firebase";
+import { acceptSpotResponse, closeSpotRequest } from "@/lib/request-spot";
 import { useMyRequests } from "@/lib/use-my-requests";
 import { normalizeHostResponse, type HostResponse, type MyRequest } from "@/lib/my-requests";
 import AuthNav from "../../components/authnav";
@@ -16,9 +17,16 @@ function responseQuery(uid: string, requestId: string) {
   return query(collection(db, "hostOpportunities"), where("requesterId", "==", uid), where("requestId", "==", requestId));
 }
 
-function HostResponseCard({ response }: { response: HostResponse }) {
+function HostResponseCard({ response, request }: { response: HostResponse; request: MyRequest }) {
   const [profile, setProfile] = useState<"loading" | "public" | "unavailable" | "error">("loading");
   const [attempt, setAttempt] = useState(0);
+  const [checkIn, setCheckIn] = useState(request.startDate);
+  const [checkOut, setCheckOut] = useState(request.endDate);
+  const [guestCount, setGuestCount] = useState(1);
+  const [petCount, setPetCount] = useState(0);
+  const [additionalVehicleCount, setAdditionalVehicleCount] = useState(0);
+  const [accepting, setAccepting] = useState(false);
+  const [acceptMessage, setAcceptMessage] = useState("");
   useEffect(() => {
     let active = true;
     if (!response.hostId) return;
@@ -31,6 +39,30 @@ function HostResponseCard({ response }: { response: HostResponse }) {
     });
     return () => { active = false; };
   }, [response.hostId, attempt]);
+  async function acceptResponse(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setAccepting(true);
+    setAcceptMessage("");
+    try {
+      const result = await acceptSpotResponse({
+        requestId: request.id,
+        responseId: response.id,
+        checkIn,
+        checkOut,
+        guestCount,
+        petCount,
+        additionalVehicleCount,
+      });
+      setAcceptMessage(result.duplicate
+        ? "This response already has a booking inquiry."
+        : "Booking inquiry sent. The host must still review and approve it; no dates are reserved yet.");
+    } catch (error) {
+      console.error("[RVNB] Request a Spot response acceptance failed", error);
+      setAcceptMessage(error instanceof Error ? error.message : "The response could not be accepted. Refresh and try again.");
+    } finally {
+      setAccepting(false);
+    }
+  }
   return <article className={styles.responseCard}>
     <div className={styles.hostHeading}>
       <span className={styles.avatar} aria-hidden="true">{response.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("")}</span>
@@ -55,6 +87,36 @@ function HostResponseCard({ response }: { response: HostResponse }) {
         {response.openToCall !== undefined && <p>{response.openToCall ? "Host is open to a call." : "Host has not opted in to a call."}</p>}
       </div>
     </details>
+    <section className={styles.responseBooking} aria-label="Request booking inquiry">
+      {response.listingId ? (
+        <>
+          <p>Linked listing: <Link href={`/listings/${encodeURIComponent(response.listingId)}`}>Review listing details</Link></p>
+          {response.responseStatus === "accepted" ? (
+            <p role="status">A booking inquiry has been created. It is not approved and does not reserve dates.
+              {response.bookingId && <> <Link href={`/account/messages?bookingId=${encodeURIComponent(response.bookingId)}`}>Message the host</Link></>}
+            </p>
+          ) : (
+            <>
+              <p><Link href={`/account/messages?responseId=${encodeURIComponent(response.id)}`}>Message the host privately</Link></p>
+              <form onSubmit={acceptResponse}>
+                <p>Accept this offer to send a booking inquiry. The host must still approve it.</p>
+                <div className={styles.bookingFields}>
+                  <label>Arrival<input type="date" value={checkIn} onChange={(event) => setCheckIn(event.target.value)} required /></label>
+                  <label>Departure<input type="date" value={checkOut} onChange={(event) => setCheckOut(event.target.value)} required /></label>
+                  <label>Guests<input type="number" min="1" max="30" value={guestCount} onChange={(event) => setGuestCount(Number(event.target.value))} /></label>
+                  <label>Pets<input type="number" min="0" max="10" value={petCount} onChange={(event) => setPetCount(Number(event.target.value))} /></label>
+                  <label>Additional vehicles<input type="number" min="0" max="10" value={additionalVehicleCount} onChange={(event) => setAdditionalVehicleCount(Number(event.target.value))} /></label>
+                </div>
+                <button className={styles.primary} type="submit" disabled={accepting}>
+                  {accepting ? "Sending inquiry..." : "Accept offer and send inquiry"}
+                </button>
+              </form>
+            </>
+          )}
+        </>
+      ) : <p>This response was not linked to a listing, so it cannot be converted into a booking inquiry.</p>}
+      {acceptMessage && <p role="status" aria-live="polite">{acceptMessage}</p>}
+    </section>
   </article>;
 }
 
@@ -78,9 +140,10 @@ function ResponsePanel({ uid, request }: { uid: string; request: MyRequest }) {
     <h2>Responses to your request</h2>
     <h3>{request.title} · {request.location}</h3><p className={styles.muted}>{request.dates}</p>
     <p className={styles.notice}>Responses are offers to discuss a stay, not confirmed reservations.</p>
+    {request.status === "closed" && <p className={styles.notice}>This request is closed. Hosts cannot submit new responses; existing responses remain available here.</p>}
     {state.loading ? <p role="status">Loading host responses...</p> : state.error ? <div role="alert"><p>{state.error}</p><button className={styles.outline} onClick={() => setAttempt((value) => value + 1)}>Retry responses</button></div> :
       <><p className={styles.muted}>{state.items.length} host {state.items.length === 1 ? "response" : "responses"}</p>
-        {state.items.length ? state.items.map((response) => <HostResponseCard key={response.id} response={response} />) : <div className={styles.empty}><h3>No responses yet</h3><p>Hosts have not responded to this request yet.</p></div>}</>}
+        {state.items.length ? state.items.map((response) => <HostResponseCard key={response.id} response={response} request={request} />) : <div className={styles.empty}><h3>No responses yet</h3><p>Hosts have not responded to this request yet.</p></div>}</>}
   </>;
 }
 
@@ -93,6 +156,8 @@ function RequestWorkspace({ uid }: { uid: string }) {
   const [countState, setCountState] = useState<{ key: string; counts: Record<string, number>; error: boolean }>({ key: "", counts: {}, error: false });
   const [countAttempt, setCountAttempt] = useState(0);
   const [missingState, setMissingState] = useState<{ key: string; value: "missing" | "unauthorized" | "error" }>({ key: "", value: "error" });
+  const [closingId, setClosingId] = useState("");
+  const [closeMessage, setCloseMessage] = useState("");
   const panelRef = useRef<HTMLElement>(null);
   const selected = items.find((item) => item.id === requestId);
   const countsKey = JSON.stringify(items.filter((item) => item.status !== "draft").map((item) => item.id));
@@ -129,13 +194,29 @@ function RequestWorkspace({ uid }: { uid: string }) {
     if (requestId && window.matchMedia("(max-width: 760px)").matches) panelRef.current?.focus();
   }, [requestId]);
   const visible = items.filter((item) => (filter === "All" || item.status === filter.toLowerCase()) && item.location.toLowerCase().includes(search.toLowerCase()));
+
+  async function closeRequest(request: MyRequest) {
+    if (!window.confirm("Close this request? Hosts will no longer be able to submit responses. Existing responses will remain in your account.")) return;
+    setClosingId(request.id);
+    setCloseMessage("");
+    try {
+      await closeSpotRequest(request.id);
+      setCloseMessage("Request closed. Existing host responses remain available.");
+      retry();
+    } catch (error) {
+      console.error("[RVNB] Request a Spot closure failed", error);
+      setCloseMessage(error instanceof Error ? error.message : "The request could not be closed. Refresh and try again.");
+    } finally {
+      setClosingId("");
+    }
+  }
   return <>
     <p className={styles.notice}>Published request details are visible to hosts. Your private contact details stay separate.</p>
     <div className={`${styles.columns} ${requestId ? styles.hasSelection : ""}`}>
       <section className={styles.list} aria-labelledby="requests-heading">
         <div className={styles.toolbar}><h2 id="requests-heading">Your requests</h2><button type="button" className={styles.outline} onClick={() => { retry(); setCountAttempt((value) => value + 1); }}>Refresh</button></div>
         <div className={styles.toolbar}>
-          <div className={styles.filters} aria-label="Filter requests">{["All", "Open", "Draft"].map((value) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{value === "Draft" ? "Drafts" : value}{!loading && !error && <span> {value === "All" ? items.length : items.filter((item) => item.status === value.toLowerCase()).length}</span>}</button>)}</div>
+          <div className={styles.filters} aria-label="Filter requests">{["All", "Open", "Draft", "Closed"].map((value) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{value === "Draft" ? "Drafts" : value}{!loading && !error && <span> {value === "All" ? items.length : items.filter((item) => item.status === value.toLowerCase()).length}</span>}</button>)}</div>
           <label className={styles.search}><span className={styles.srOnly}>Search by location</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by location" /></label>
         </div>
         {loading ? <p role="status">Loading your requests...</p> : error ? <div role="alert"><p>{error}</p><button className={styles.outline} onClick={retry}>Retry requests</button></div> :
@@ -149,8 +230,10 @@ function RequestWorkspace({ uid }: { uid: string }) {
                   {selected?.id === item.id && <span className={styles.selectionLabel}>Selected</span>}
                 </Link>
                 {item.status === "draft" && <Link className={styles.continueLink} href={`/request-spot?requestId=${encodeURIComponent(item.id)}`}>Continue draft →</Link>}
+                {item.status === "open" && <button type="button" className={styles.outline} disabled={closingId === item.id} onClick={() => closeRequest(item)}>{closingId === item.id ? "Closing…" : "Close request"}</button>}
               </li>)}</ul>}
         {countError && <p role="status">Response counts could not be loaded. <button className={styles.outline} onClick={() => setCountAttempt((value) => value + 1)}>Retry counts</button></p>}
+        {closeMessage && <p role="status" aria-live="polite">{closeMessage}</p>}
       </section>
       <section className={styles.responses} aria-label="Selected request" tabIndex={-1} ref={panelRef}>
         <Link href="/account/requests" className={styles.back} scroll={false}>← Back to requests</Link>

@@ -33,6 +33,8 @@ const {
   normalizeOwnerTransportProvider,
   normalizeOwnerTransportInterest,
   normalizeOwnerCommunityReport,
+  normalizeOwnerMessageReport,
+  normalizeOwnerProspectiveHostInquiry,
   normalizeOwnerReviewReport,
   normalizeOwnerReportedPost,
   normalizeOwnerReportedReview,
@@ -170,6 +172,22 @@ test("normalizeOwnerTransportInterest and reports keep unknowns explicit", () =>
   assert.equal(report.reason, "unknown");
   assert.equal(report.status, "unknown");
   assert.equal(normalizeOwnerReviewReport("v1", {}).reviewId, "");
+  const message = normalizeOwnerMessageReport("m1", {
+    conversationId: "booking-1", messageId: "msg-1", reason: "spam", resolutionNote: "Reviewed",
+  });
+  assert.equal(message.conversationId, "booking-1");
+  assert.equal(message.status, "unknown");
+  assert.equal(message.resolutionNote, "Reviewed");
+  const inquiry = normalizeOwnerProspectiveHostInquiry("p1", {
+    contactEmail: "host@example.test",
+    city: "Dallas",
+    region: "TX",
+    status: "new",
+  });
+  assert.equal(inquiry.contactEmail, "host@example.test");
+  assert.equal(inquiry.city, "Dallas");
+  assert.equal(inquiry.status, "new");
+  assert.equal(normalizeOwnerProspectiveHostInquiry("p2", {}).propertyType, "unknown");
 });
 
 test("reported-content normalizers handle missing bodies and authors", () => {

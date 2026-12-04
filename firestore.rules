@@ -5,6 +5,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function emailVerified() {
+      return signedIn() && request.auth.token.get('email_verified', false) == true;
+    }
+
     // Closed until an approved privacy notice and operational review enable intake.
     function hostGrowthIntakeEnabled() {
       return false;
@@ -92,28 +96,109 @@ service cloud.firestore {
       return signedIn() && listingExists(listingId) && listingHost(listingId) == request.auth.uid;
     }
 
-    function bookingListingIsValid(data) {
-      return data.listingId is string
-        && data.listingId.size() > 0
-        && listingExists(data.listingId)
-        && data.hostId is string
-        && data.hostId.size() > 0
-        && data.hostId == listingHost(data.listingId);
+    function ownsListingAfter(listingId) {
+      let listingPath = /databases/$(database)/documents/listings/$(listingId);
+      return emailVerified() && existsAfter(listingPath)
+        && getAfter(listingPath).data.hostId == request.auth.uid;
     }
 
-    function bookingGuest(data) {
-      return data.guestId is string && data.guestId.size() > 0;
+    function safeListingPrivate(data, hostId) {
+      return data.keys().hasAll(['hostId', 'accessInstructions', 'updatedAt'])
+        && data.keys().hasOnly([
+          'hostId', 'accessInstructions', 'updatedAt',
+          'exactLat', 'exactLng', 'geocodeAddress', 'placeId', 'isDemoRecord'
+        ])
+        && data.hostId == hostId
+        && data.accessInstructions is string
+        && data.accessInstructions.size() <= 2000
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time
+        && (!data.keys().hasAny(['geocodeAddress'])
+          || (data.geocodeAddress is string && data.geocodeAddress.size() <= 512))
+        && (!data.keys().hasAny(['placeId'])
+          || (data.placeId is string && data.placeId.size() <= 256))
+        && (!data.keys().hasAny(['isDemoRecord']) || data.isDemoRecord == true)
+        && validPrivateCoordinates(data);
     }
 
-    function legacyGuestMatches(data, guestId) {
-      return (data.userId is string && data.userId == guestId)
-        || (data.renterId is string && data.renterId == guestId)
-        || (data.travelerId is string && data.travelerId == guestId)
-        || (data.uid is string && data.uid == guestId);
+    function validPrivateCoordinates(data) {
+      let hasLatitude = data.keys().hasAny(['exactLat']);
+      let hasLongitude = data.keys().hasAny(['exactLng']);
+      return (!hasLatitude && !hasLongitude)
+        || (hasLatitude && hasLongitude
+          && data.exactLat is number && data.exactLat >= -90 && data.exactLat <= 90
+          && data.exactLng is number && data.exactLng >= -180 && data.exactLng <= 180);
     }
 
-    function bookingStatus(data) {
-      return data.status is string;
+    function validCoarseCoordinate(value, exact, minimum, maximum) {
+      return value is number && value >= minimum && value <= maximum
+        && math.abs(value * 100 - math.round(value * 100)) < 0.000001
+        && value != exact
+        && math.abs(value - exact) <= 0.010001;
+    }
+
+    function safePublicListingFields(data) {
+      return data.keys().hasAny(['publicPrivacyVersion'])
+        && data.publicPrivacyVersion == 1
+        && !data.keys().hasAny([
+          'exactLat', 'exactLng', 'geocodeAddress', 'formattedAddress', 'placeId',
+          'address', 'streetAddress', 'exactAddress', 'privateAddress',
+          'accessInstructions', 'arrivalInstructions', 'gateCode'
+        ])
+        && (!data.keys().hasAny(['rvCompatibility'])
+          || (data.rvCompatibility is map
+            && (!data.rvCompatibility.keys().hasAny(['accessInstructions'])
+              || (data.rvCompatibility.accessInstructions is string
+                && data.rvCompatibility.accessInstructions == ''))));
+    }
+
+    function publicCoordinatesAreCoarse(data) {
+      let hasLatitude = data.keys().hasAny(['lat']);
+      let hasLongitude = data.keys().hasAny(['lng']);
+      let hasPrecision = data.keys().hasAny(['locationPrecision']);
+      return (!hasLatitude && !hasLongitude && !hasPrecision)
+        || (hasLatitude && hasLongitude && hasPrecision
+          && data.locationPrecision == 'coarse'
+          && data.lat is number && data.lat >= -90 && data.lat <= 90
+          && data.lng is number && data.lng >= -180 && data.lng <= 180
+          && math.abs(data.lat * 100 - math.round(data.lat * 100)) < 0.000001
+          && math.abs(data.lng * 100 - math.round(data.lng * 100)) < 0.000001);
+    }
+
+    function safePublicListing(data) {
+      return safePublicListingFields(data) && publicCoordinatesAreCoarse(data);
+    }
+
+    function safePublicLocation(data, listingId) {
+      let hasLatitude = data.keys().hasAny(['lat']);
+      let hasLongitude = data.keys().hasAny(['lng']);
+      let hasPrecision = data.keys().hasAny(['locationPrecision']);
+      let privatePath = /databases/$(database)/documents/listingPrivate/$(listingId);
+      return safePublicListing(data)
+        && ((!hasLatitude && !hasLongitude && !hasPrecision)
+          || (hasLatitude && hasLongitude && hasPrecision
+            && existsAfter(privatePath)
+            && validPrivateCoordinates(getAfter(privatePath).data)
+            && validCoarseCoordinate(
+              data.lat, getAfter(privatePath).data.exactLat, -90, 90
+            )
+            && validCoarseCoordinate(
+              data.lng, getAfter(privatePath).data.exactLng, -180, 180
+            )));
+    }
+
+    // Trusted approval creates this snapshot; decline/cancellation delete it atomically.
+    function approvedBookingParticipant(bookingId) {
+      let bookingPath = /databases/$(database)/documents/bookings/$(bookingId);
+      return emailVerified()
+        && exists(bookingPath)
+        && get(bookingPath).data.status == 'approved'
+        && (get(bookingPath).data.guestId == request.auth.uid
+          || get(bookingPath).data.hostId == request.auth.uid)
+        && (resource == null
+          || (resource.data.status == 'approved'
+            && resource.data.guestId == get(bookingPath).data.guestId
+            && resource.data.hostId == get(bookingPath).data.hostId));
     }
 
     // ---- Review eligibility (reviews/{reviewId}) ----
@@ -188,28 +273,41 @@ service cloud.firestore {
       return data.status == 'open' && data.isFinalized == true;
     }
 
-    function safePublicSpotRequest(data) {
-      return data.publicVersion == 2
+    function safeSpotRequestRv(data) {
+      let rigType = data.get('rigType', null);
+      let rigLength = data.get('rigLength', null);
+      let hookups = data.get('hookupsPreference', null);
+      let pullThrough = data.get('pullThroughPreference', null);
+      let laundry = data.get('laundryNeed', null);
+      let pets = data.get('petsTraveling', null);
+      return data is map
         && data.keys().hasOnly([
-          'requesterId', 'publicVersion', 'status', 'isFinalized',
-          'createdAt', 'updatedAt', 'finalizedAt', 'requestType',
-          'locationText', 'city', 'state', 'startDate', 'endDate',
-          'flexibleDates', 'employerName', 'teamName', 'teamLocation',
-          'representativeRole', 'workersCount', 'rigsCount', 'spotsNeeded',
-          'separateSpotsNeeded', 'singleCoordinator', 'stayDurationType',
-          'primaryRv', 'moreThanOneRv', 'additionalRvs', 'hookupsNeeded',
-          'budgetMax', 'budgetPeriod', 'rvDetails', 'note'
-        ]);
+          'rigType', 'rigLength', 'hookupsPreference',
+          'pullThroughPreference', 'laundryNeed', 'petsTraveling'
+        ])
+        && (rigType == null || (rigType is string && rigType.size() <= 40))
+        && (rigLength == null
+          || (rigLength is string && rigLength.size() <= 8)
+          || (rigLength is number && rigLength >= 0 && rigLength <= 200))
+        && (hookups == null || (hookups is string && hookups.size() <= 40))
+        && (pullThrough == null || (pullThrough is string && pullThrough.size() <= 24))
+        && (laundry == null || (laundry is string && laundry.size() <= 24))
+        && (pets == null || pets is bool || (pets is string && pets.size() <= 8));
     }
 
     function safeSpotRequestPublic(data) {
-      return data.requestId is string
-        && data.publicVersion == 2
-        && data.status == 'open'
-        && data.isFinalized == true
+      return data.get('requestId', null) is string
+        && data.get('requesterId', null) is string
+        && data.get('publicVersion', null) == 2
+        && data.get('status', null) in ['open', 'closed']
+        && data.get('isFinalized', null) == true
+        && data.get('createdAt', null) is timestamp
+        && data.get('updatedAt', null) is timestamp
+        && data.get('finalizedAt', null) is timestamp
+        && (data.get('status', null) == 'open' || data.get('closedAt', null) is timestamp)
         && data.keys().hasOnly([
           'requestId', 'requesterId', 'publicVersion', 'status', 'isFinalized',
-          'createdAt', 'updatedAt', 'finalizedAt', 'requestType', 'locationText',
+          'createdAt', 'updatedAt', 'finalizedAt', 'closedAt', 'requestType', 'locationText',
           'city', 'state', 'startDate', 'endDate', 'flexibleDates', 'employerName',
           'teamName', 'teamLocation', 'representativeRole', 'workersCount', 'rigsCount',
           'spotsNeeded', 'separateSpotsNeeded', 'singleCoordinator', 'stayDurationType',
@@ -225,7 +323,38 @@ service cloud.firestore {
           'priorityPreferences', 'createdAt', 'updatedAt'
         ])
         && data.requestId is string
-        && data.requesterId is string;
+        && data.requesterId is string
+        && data.requestId.size() > 0
+        && data.requesterId.size() > 0
+        && data.contactName is string && data.contactName.size() >= 1
+        && data.contactName.size() <= 120 && !data.contactName.matches('^\\s*$')
+        && data.contactEmail is string && data.contactEmail.size() >= 3
+        && data.contactEmail.size() <= 160
+        && data.contactEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && safeSpotText(data, 'contactPhone', 40)
+        && (!data.keys().hasAny(['bestContactMethod'])
+          || data.bestContactMethod in ['Email', 'Phone', 'Text'])
+        && safeSpotBoolean(data, 'openToNearby')
+        && safeSpotBoolean(data, 'notifyMatches')
+        && safeSpotText(data, 'finalNotes', 1000)
+        && (!data.keys().hasAny(['priorityPreferences'])
+          || (data.priorityPreferences is list
+            && data.priorityPreferences.size() <= 10
+            && data.priorityPreferences.hasOnly([
+              'Safe Area', 'Full Hookups', '50A Power', 'Pet Friendly',
+              'Pull-Through', 'Laundry Access', 'Wi-Fi', 'Near Jobsite',
+              'Quiet Stay', 'Flexible Dates'
+            ])))
+        && (!data.keys().hasAny(['createdAt']) || data.createdAt is timestamp)
+        && (!data.keys().hasAny(['updatedAt']) || data.updatedAt is timestamp);
+    }
+
+    function safeSpotRequestProfile(data, requestId) {
+      return data.keys().hasOnly(['requestId', 'requesterId', 'profile'])
+        && data.requestId == requestId
+        && data.requesterId is string && data.requesterId == request.auth.uid
+        && data.profile is map
+        && safeSpotRequestRv(data.profile);
     }
 
     function safeTransportRegion(data) {
@@ -626,6 +755,64 @@ service cloud.firestore {
         && data.values().hasOnly(['unknown', 'available', 'private', 'shared', 'unavailable', 'not_applicable']);
     }
 
+    function safeMoney(value) {
+      return value is number && value >= 0 && value <= 1000000
+        && math.abs(value * 100 - math.round(value * 100)) < 0.000001;
+    }
+
+    function safePricing(p) {
+      return p is map
+        && p.keys().hasOnly([
+          'electricityMode', 'includedElectricityKwh', 'electricityRatePerKwh',
+          'refundableDeposit', 'cleaningFee', 'mandatoryFee', 'mandatoryFeeLabel',
+          'petFee', 'additionalVehicleFee'
+        ])
+        && p.keys().hasAll([
+          'electricityMode', 'includedElectricityKwh', 'electricityRatePerKwh',
+          'refundableDeposit', 'cleaningFee', 'mandatoryFee', 'mandatoryFeeLabel',
+          'petFee', 'additionalVehicleFee'
+        ])
+        && p.electricityMode in ['included', 'capped', 'metered', 'unconfirmed']
+        && p.includedElectricityKwh is number && p.includedElectricityKwh >= 0 && p.includedElectricityKwh <= 10000
+        && safeMoney(p.electricityRatePerKwh)
+        && safeMoney(p.refundableDeposit)
+        && safeMoney(p.cleaningFee)
+        && safeMoney(p.mandatoryFee)
+        && p.mandatoryFeeLabel is string && p.mandatoryFeeLabel.size() <= 80
+        && (p.mandatoryFee == 0 || p.mandatoryFeeLabel.size() > 0)
+        && safeMoney(p.petFee)
+        && safeMoney(p.additionalVehicleFee);
+    }
+
+    function safeRvCompatibility(c) {
+      return c is map
+        && c.keys().hasOnly([
+          'rvTypesAllowed', 'maxHeightFt', 'maxWidthFt', 'entranceClearanceFt',
+          'roadSurface', 'siteAccess', 'stepFreeEntrance', 'additionalParkingSpaces',
+          'accessInstructions', 'turningLimitations', 'restrictions'
+        ])
+        && c.keys().hasAll([
+          'rvTypesAllowed', 'maxHeightFt', 'maxWidthFt', 'entranceClearanceFt',
+          'roadSurface', 'siteAccess', 'stepFreeEntrance', 'additionalParkingSpaces',
+          'accessInstructions', 'turningLimitations', 'restrictions'
+        ])
+        && c.rvTypesAllowed is list && c.rvTypesAllowed.size() <= 9
+        && c.rvTypesAllowed.hasOnly([
+          'Class A', 'Class B', 'Class C', 'Travel trailer', '5th wheel',
+          'Toy hauler', 'Pop-up', 'Truck camper', 'Other'
+        ])
+        && (c.maxHeightFt == null || (c.maxHeightFt is number && c.maxHeightFt >= 6 && c.maxHeightFt <= 30))
+        && (c.maxWidthFt == null || (c.maxWidthFt is number && c.maxWidthFt >= 6 && c.maxWidthFt <= 15))
+        && (c.entranceClearanceFt == null || (c.entranceClearanceFt is number && c.entranceClearanceFt >= 6 && c.entranceClearanceFt <= 30))
+        && c.roadSurface in ['paved', 'gravel', 'dirt', 'mixed', 'unknown']
+        && c.siteAccess in ['pull_through', 'back_in', 'both', 'unknown']
+        && c.stepFreeEntrance in ['available', 'unavailable', 'unknown']
+        && (c.additionalParkingSpaces == null || (c.additionalParkingSpaces is int && c.additionalParkingSpaces >= 0 && c.additionalParkingSpaces <= 50))
+        && c.accessInstructions == ''
+        && c.turningLimitations is string && c.turningLimitations.size() <= 500
+        && c.restrictions is string && c.restrictions.size() <= 500;
+    }
+
     function bedCount(value) { return value is int && value >= 0 && value <= 30; }
     function optionalTime(value) { return value is string && (value == '' || value.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')); }
     function safeAccommodation(a, type) {
@@ -650,67 +837,109 @@ service cloud.firestore {
         && (type != 'host_rv' || (a.rvType.size() > 0 && a.rvLengthFt is number));
     }
 
-    function safeTypedListing(data) {
-      return !data.keys().hasAny(['listingType'])
+    function safeTypedListing(data, listingId) {
+      return (!data.keys().hasAny(['listingType'])
+          && safePublicLocation(data, listingId)
+          && (!data.keys().hasAny(['price']) || safeMoney(data.price))
+          && (!data.keys().hasAny(['pricePerNight']) || safeMoney(data.pricePerNight))
+          && (!data.keys().hasAny(['pricing']) || safePricing(data.pricing))
+          && (!data.keys().hasAny(['rvCompatibility']) || safeRvCompatibility(data.rvCompatibility)))
         || (data.listingType in ['rv_space', 'land_space', 'host_rv', 'mobile_home', 'cabin']
+          && safePublicLocation(data, listingId)
           && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
           && data.city is string && data.city.size() >= 1 && data.city.size() <= 120
           && data.state is string && data.state.size() == 2
           && data.description is string && data.description.size() <= 800
-          && data.price is number && data.price >= 0 && data.price <= 1000000
+          && safeMoney(data.price)
           && data.pricingType in ['Night', 'Weekly', 'Monthly']
+          && (!data.keys().hasAny(['pricing']) || safePricing(data.pricing))
+          && (!data.keys().hasAny(['rvCompatibility']) || safeRvCompatibility(data.rvCompatibility))
           && (!accommodationType(data.listingType)
             || (data.description.size() > 0 && safeAccommodation(data.accommodation, data.listingType)
               && safeStayAmenities(data.stayAmenities))));
     }
 
-    function safeOfferingInquiry(data) {
-      let listing = get(/databases/$(database)/documents/listings/$(data.listingId)).data;
-      let type = listing.get('listingType', 'legacy');
-      return (type == 'legacy'
-          && (!data.keys().hasAny(['listingType']))
-          && (!data.keys().hasAny(['bookingType']) || data.bookingType in ['RV', 'LAND']))
-        || (type in ['rv_space', 'land_space', 'host_rv', 'mobile_home', 'cabin']
-          && data.listingType == type
-          && data.bookingType == (type == 'rv_space' ? 'RV' : type == 'land_space' ? 'LAND' : 'RV_PROVIDED')
-          && (!accommodationType(type)
-            || (listing.accommodation.maxGuests is int && listing.accommodation.maxGuests >= 1 && listing.accommodation.maxGuests <= 30
-              && data.guestCount is int && data.guestCount >= 1 && data.guestCount <= listing.accommodation.maxGuests))
-          && data.keys().hasOnly(['listingId', 'guestId', 'hostId', 'checkIn', 'checkOut', 'bookingType',
-            'listingType', 'guestCount', 'nights', 'estimatedTotal', 'estimateStatus', 'note', 'status', 'createdAt'])
-          && data.checkIn is string && data.checkIn.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-          && data.checkOut is string && data.checkOut.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-          && data.checkOut > data.checkIn
-          && data.nights is int && data.nights > 0 && data.nights <= 3660
-          && data.note is string && data.note.size() <= 500 && data.createdAt == request.time
-          && data.estimateStatus in ['nightly_estimate', 'host_confirmation_required']
-          && (listing.pricingType == 'Night'
-            ? data.estimatedTotal is number && data.estimatedTotal >= 0 && data.estimatedTotal <= 3660000000
-              && data.estimateStatus == 'nightly_estimate'
-            : data.estimatedTotal == null && data.estimateStatus == 'host_confirmation_required'));
+    function safeTypedListingForUpdate(data, listingId) {
+      return data.listingType in ['rv_space', 'land_space', 'host_rv', 'mobile_home', 'cabin']
+        && safePublicLocation(data, listingId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 120
+        && data.state is string && data.state.size() == 2
+        && data.description is string && data.description.size() <= 800
+        && safeMoney(data.price)
+        && data.pricingType in ['Night', 'Weekly', 'Monthly']
+        && (!data.keys().hasAny(['pricing']) || safePricing(data.pricing))
+        && (!data.keys().hasAny(['rvCompatibility']) || safeRvCompatibility(data.rvCompatibility))
+        && (!accommodationType(data.listingType)
+          || (data.description.size() > 0 && safeAccommodation(data.accommodation, data.listingType)
+            && safeStayAmenities(data.stayAmenities)));
+    }
+
+    function safeExistingListingUpdate(changed, after, listingId) {
+      return safePublicLocation(after, listingId)
+        && (!changed.hasAny(['title']) || (after.title is string && after.title.size() >= 1 && after.title.size() <= 200))
+        && (!changed.hasAny(['city']) || (after.city is string && after.city.size() >= 1 && after.city.size() <= 120))
+        && (!changed.hasAny(['state']) || (after.state is string && after.state.size() == 2))
+        && (!changed.hasAny(['description'])
+          || (after.description is string && after.description.size() <= 800
+            && (!accommodationType(after.get('listingType', null)) || after.description.size() > 0)))
+        && (!changed.hasAny(['price'])
+          || safeMoney(after.price))
+        && (!changed.hasAny(['pricePerNight']) || safeMoney(after.pricePerNight))
+        && (!changed.hasAny(['pricingType']) || after.pricingType in ['Night', 'Weekly', 'Monthly'])
+        && (!changed.hasAny(['pricing'])
+          || !after.keys().hasAny(['pricing'])
+          || safePricing(after.pricing))
+        && (!changed.hasAny(['rvCompatibility'])
+          || !after.keys().hasAny(['rvCompatibility'])
+          || safeRvCompatibility(after.rvCompatibility))
+        && (!accommodationType(after.get('listingType', null))
+          || (!changed.hasAny(['accommodation', 'stayAmenities'])
+            || (after.description is string && after.description.size() > 0
+              && safeAccommodation(after.get('accommodation', null), after.listingType)
+              && safeStayAmenities(after.get('stayAmenities', null)))));
+    }
+
+    function safeTypedListingUpdate(before, after, listingId) {
+      let changed = after.diff(before).affectedKeys();
+      return before.hostId == after.hostId
+        && (changed.hasAny(['listingType'])
+          ? safeTypedListingForUpdate(after, listingId)
+          : safeExistingListingUpdate(changed, after, listingId));
     }
 
     match /listings/{listingId} {
-      allow read: if true;
-      allow create: if signedIn()
+      allow get: if isOwner()
+        || (signedIn() && resource.data.hostId == request.auth.uid)
+        || safePublicListing(resource.data);
+      allow list: if isOwner()
+        || (signedIn() && resource.data.hostId == request.auth.uid)
+        || resource.data.publicPrivacyVersion == 1;
+      allow create: if emailVerified()
         && request.resource.data.hostId == request.auth.uid
-        && safeTypedListing(request.resource.data);
-      allow update, delete: if signedIn()
+        && safeTypedListing(request.resource.data, listingId);
+      allow update: if emailVerified()
         && resource.data.hostId == request.auth.uid
         && request.resource.data.hostId == resource.data.hostId
         && (!resource.data.keys().hasAny(['listingType']) || request.resource.data.keys().hasAny(['listingType']))
-        && safeTypedListing(request.resource.data);
+        && safeTypedListingUpdate(resource.data, request.resource.data, listingId);
+      allow delete: if false;
+    }
+
+    match /listingPrivate/{listingId} {
+      allow get: if emailVerified() && ownsListing(listingId);
+      allow list: if false;
+      allow create: if ownsListingAfter(listingId)
+        && safeListingPrivate(request.resource.data, request.auth.uid);
+      allow update: if emailVerified()
+        && ownsListing(listingId)
+        && resource.data.hostId == request.auth.uid
+        && safeListingPrivate(request.resource.data, request.auth.uid);
+      allow delete: if false;
     }
 
     match /bookings/{bookingId} {
-      allow create: if signedIn()
-        && bookingListingIsValid(request.resource.data)
-        && bookingGuest(request.resource.data)
-        && request.resource.data.guestId == request.auth.uid
-        && request.resource.data.guestId != request.resource.data.hostId
-        && bookingStatus(request.resource.data)
-        && request.resource.data.status == 'pending'
-        && safeOfferingInquiry(request.resource.data);
+      allow create: if false;
 
       allow read: if isOwner()
         || (signedIn()
@@ -720,24 +949,52 @@ service cloud.firestore {
               && listingExists(resource.data.listingId)
               && listingHost(resource.data.listingId) == request.auth.uid)));
 
-      allow update: if signedIn()
-        && resource.data.listingId is string
-        && listingExists(resource.data.listingId)
-        && listingHost(resource.data.listingId) == request.auth.uid
-        && request.resource.data.listingId == resource.data.listingId
-        && (request.resource.data.hostId == resource.data.hostId
-          || (!resource.data.keys().hasAny(['hostId'])
-            && request.resource.data.hostId == request.auth.uid))
-        && (request.resource.data.guestId == resource.data.guestId
-          || (!resource.data.keys().hasAny(['guestId'])
-            && legacyGuestMatches(resource.data, request.resource.data.guestId)))
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status', 'approvedAt', 'declinedAt', 'hostId', 'guestId'
-        ])
-        && resource.data.status in ['pending', 'requested']
-        && request.resource.data.status in ['approved', 'declined'];
+      allow update: if false;
 
       allow delete: if false;
+    }
+
+    match /bookingPrivate/{bookingId} {
+      allow get: if approvedBookingParticipant(bookingId);
+      allow list: if false;
+      allow write: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get, list: if signedIn() && resource.data.recipientId == request.auth.uid;
+      allow create, delete: if false;
+      allow update: if signedIn()
+        && resource.data.recipientId == request.auth.uid
+        && resource.data.readAt == null
+        && request.resource.data.readAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt']);
+    }
+
+    match /conversations/{conversationId} {
+      allow get, list: if isOwner()
+        || (signedIn()
+          && (resource.data.guestId == request.auth.uid
+            || resource.data.hostId == request.auth.uid));
+      allow create, update, delete: if false;
+
+      match /messages/{messageId} {
+        allow get, list: if isOwner()
+          || (signedIn()
+            && exists(/databases/$(database)/documents/conversations/$(conversationId))
+            && (get(/databases/$(database)/documents/conversations/$(conversationId)).data.guestId == request.auth.uid
+              || get(/databases/$(database)/documents/conversations/$(conversationId)).data.hostId == request.auth.uid));
+        allow create, update, delete: if false;
+      }
+    }
+
+    match /messageReports/{reportId} {
+      allow get, list: if isOwner();
+      allow create, update, delete: if false;
+    }
+
+    match /prospectiveHostInquiries/{inquiryId} {
+      allow get, list: if isOwner();
+      allow create, update, delete: if false;
     }
 
     match /listingReservations/{listingId} {
@@ -745,15 +1002,7 @@ service cloud.firestore {
         && (!exists(/databases/$(database)/documents/listingReservations/$(listingId))
           || (resource.data.listingId == listingId
             && resource.data.hostId == request.auth.uid));
-      allow create: if ownsListing(listingId)
-        && request.resource.data.listingId == listingId
-        && request.resource.data.hostId == request.auth.uid;
-      allow update: if ownsListing(listingId)
-        && resource.data.listingId == listingId
-        && resource.data.hostId == request.auth.uid
-        && request.resource.data.listingId == listingId
-        && request.resource.data.hostId == request.auth.uid;
-      allow delete: if false;
+      allow create, update, delete: if false;
     }
 
     match /dayMeta/{docId} {
@@ -761,49 +1010,40 @@ service cloud.firestore {
         && resource.data.listingId is string
         && resource.data.hostId == request.auth.uid
         && ownsListing(resource.data.listingId);
-      allow delete: if signedIn()
-        && resource.data.listingId is string
-        && resource.data.date is string
-        && resource.data.hostId == request.auth.uid
-        && ownsListing(resource.data.listingId)
-        && docId == resource.data.listingId + '__' + resource.data.date;
-      allow create: if signedIn()
-        && request.resource.data.listingId is string
-        && request.resource.data.hostId == request.auth.uid
-        && request.resource.data.date is string
-        && docId == request.resource.data.listingId + '__' + request.resource.data.date
-        && ownsListing(request.resource.data.listingId);
-      allow update: if signedIn()
-        && resource.data.listingId is string
-        && resource.data.hostId == request.auth.uid
-        && ownsListing(resource.data.listingId)
-        && request.resource.data.listingId == resource.data.listingId
-        && request.resource.data.hostId == resource.data.hostId
-        && request.resource.data.date == resource.data.date
-        && docId == request.resource.data.listingId + '__' + request.resource.data.date;
+      allow write: if false;
+    }
+
+    match /listingInventory/{resourceId} {
+      allow read, write: if false;
+    }
+
+    match /inventoryDays/{dayId} {
+      allow read, write: if false;
     }
 
     match /spotRequests/{requestId} {
-      allow create: if signedIn()
-        && request.resource.data.requesterId == request.auth.uid
-        && safePublicSpotRequest(request.resource.data)
-        && request.resource.data.status == 'draft'
-        && request.resource.data.isFinalized == false;
+      allow create: if false;
       allow get: if isOwner() || (signedIn() && resource.data.requesterId == request.auth.uid);
       allow list: if isOwner() || (signedIn() && resource.data.requesterId == request.auth.uid);
-      allow update: if signedIn()
-        && resource.data.requesterId == request.auth.uid
-        && request.resource.data.requesterId == resource.data.requesterId
-        && safePublicSpotRequest(request.resource.data)
-        && (
-          (resource.data.isFinalized == false
-            && request.resource.data.isFinalized == false
-            && request.resource.data.status == 'draft')
-          || (resource.data.isFinalized == false
-            && request.resource.data.isFinalized == true
-            && request.resource.data.status == 'open')
-        );
+      allow update: if false;
       allow delete: if false;
+    }
+
+    match /spotRequests/{requestId}/additionalRvs/{profileId} {
+      function ownsEditableRequest() {
+        let parentPath = /databases/$(database)/documents/spotRequests/$(requestId);
+        return signedIn() && exists(parentPath)
+          && get(parentPath).data.requesterId == request.auth.uid
+          && get(parentPath).data.status == 'draft'
+          && get(parentPath).data.isFinalized == false;
+      }
+
+      allow get, list: if isOwner()
+        || (signedIn()
+          && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.requesterId == request.auth.uid);
+      allow create, update: if ownsEditableRequest()
+        && safeSpotRequestProfile(request.resource.data, requestId);
+      allow delete: if ownsEditableRequest();
     }
 
     match /spotRequestPublic/{requestId} {
@@ -812,50 +1052,53 @@ service cloud.firestore {
           && ((!exists(/databases/$(database)/documents/spotRequestPublic/$(requestId))
             && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.requesterId == request.auth.uid)
             || (safeSpotRequestPublic(resource.data)
-              && (isHost() || resource.data.requesterId == request.auth.uid))));
+              && ((isHost() && resource.data.status == 'open')
+                || resource.data.requesterId == request.auth.uid))));
       allow list: if isOwner()
         || (signedIn()
           && isHost()
           && resource.data.publicVersion == 2
           && resource.data.status == 'open'
           && resource.data.isFinalized == true);
-      allow create: if signedIn()
-        && requestId == request.resource.data.requestId
-        && request.resource.data.requesterId == request.auth.uid
-        && safeSpotRequestPublic(request.resource.data)
-        && getAfter(/databases/$(database)/documents/spotRequests/$(requestId)).data.requesterId == request.auth.uid
-        && getAfter(/databases/$(database)/documents/spotRequests/$(requestId)).data.status == 'open'
-        && getAfter(/databases/$(database)/documents/spotRequests/$(requestId)).data.isFinalized == true;
-      allow update: if signedIn()
-        && requestId == resource.data.requestId
-        && resource.data.requesterId == request.auth.uid
-        && request.resource.data.requestId == resource.data.requestId
-        && request.resource.data.requesterId == resource.data.requesterId
-        && safeSpotRequestPublic(request.resource.data)
-        && getAfter(/databases/$(database)/documents/spotRequests/$(requestId)).data.requesterId == request.auth.uid
-        && getAfter(/databases/$(database)/documents/spotRequests/$(requestId)).data.status == 'open'
-        && getAfter(/databases/$(database)/documents/spotRequests/$(requestId)).data.isFinalized == true;
+      allow create, update, delete: if false;
       allow delete: if false;
     }
 
+    match /spotRequestPublic/{requestId}/additionalRvs/{profileId} {
+      function matchingSourceProfile() {
+        let sourcePath = /databases/$(database)/documents/spotRequests/$(requestId)/additionalRvs/$(profileId);
+        return exists(sourcePath)
+          && get(sourcePath).data.requesterId == request.auth.uid
+          && get(sourcePath).data.profile == request.resource.data.profile;
+      }
+
+      allow get, list: if isOwner()
+        || (signedIn()
+          && (get(/databases/$(database)/documents/spotRequests/$(requestId)).data.requesterId == request.auth.uid
+            || (isHost()
+              && exists(/databases/$(database)/documents/spotRequestPublic/$(requestId))
+              && get(/databases/$(database)/documents/spotRequestPublic/$(requestId)).data.status == 'open'
+              && get(/databases/$(database)/documents/spotRequestPublic/$(requestId)).data.isFinalized == true)));
+      allow create, update: if signedIn()
+        && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.requesterId == request.auth.uid
+        && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.status == 'draft'
+        && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.isFinalized == false
+        && safeSpotRequestProfile(request.resource.data, requestId)
+        && matchingSourceProfile();
+      allow delete: if signedIn()
+        && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.requesterId == request.auth.uid
+        && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.status == 'draft'
+        && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.isFinalized == false;
+    }
+
     match /spotRequestPrivate/{requestId} {
-      allow create: if signedIn()
-        && requestId == request.resource.data.requestId
-        && request.resource.data.requesterId == request.auth.uid
-        && safePrivateSpotRequest(request.resource.data)
-        && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.requesterId == request.auth.uid;
       allow read: if isOwner()
         || (signedIn()
           && ((!exists(/databases/$(database)/documents/spotRequestPrivate/$(requestId))
             && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.requesterId == request.auth.uid)
             || (resource.data.requesterId == request.auth.uid
               && resource.data.requestId == requestId)));
-      allow update: if signedIn()
-        && resource.data.requesterId == request.auth.uid
-        && resource.data.requestId == requestId
-        && request.resource.data.requesterId == resource.data.requesterId
-        && request.resource.data.requestId == requestId
-        && safePrivateSpotRequest(request.resource.data);
+      allow create, update: if false;
       allow delete: if false;
     }
 
@@ -934,27 +1177,16 @@ service cloud.firestore {
         && data.extraNotes is string && data.extraNotes.size() <= 1000
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
         && data.email is string && data.email.size() >= 1 && data.email.size() <= 160
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
         && data.phone is string && data.phone.size() <= 40
         && data.openToCall is bool
         && data.createdAt == request.time;
     }
 
     match /hostOpportunities/{docId} {
-      allow create: if (
-          signedIn()
-          && !request.resource.data.keys().hasAny(['requestId', 'hostId', 'requesterId'])
-          && safeGenericOpportunity(request.resource.data)
-        ) || (
-          signedIn()
-          && isHost()
-          && request.resource.data.requestId is string
-          && request.resource.data.hostId == request.auth.uid
-          && request.resource.data.requesterId == get(/databases/$(database)/documents/spotRequestPublic/$(request.resource.data.requestId)).data.requesterId
-          && safeSpotRequestPublic(get(/databases/$(database)/documents/spotRequestPublic/$(request.resource.data.requestId)).data)
-          && get(/databases/$(database)/documents/spotRequestPublic/$(request.resource.data.requestId)).data.status == 'open'
-          && get(/databases/$(database)/documents/spotRequestPublic/$(request.resource.data.requestId)).data.isFinalized == true
-          && docId == request.resource.data.requestId + '__' + request.auth.uid
-        );
+      allow create: if signedIn()
+        && !request.resource.data.keys().hasAny(['requestId', 'hostId', 'requesterId'])
+        && safeGenericOpportunity(request.resource.data);
       allow read: if isOwner()
         || (signedIn()
           && ((!exists(/databases/$(database)/documents/hostOpportunities/$(docId))

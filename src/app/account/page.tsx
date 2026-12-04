@@ -16,6 +16,7 @@ import {
 import styles from "./account.module.css";
 import AuthNav from "../components/authnav";
 import AccountHeader from "./components/AccountHeader";
+import EmailVerificationNotice from "./components/EmailVerificationNotice";
 import AccountRequestsPanel from "./components/AccountRequestsPanel";
 import AccountTransportPanel from "./components/AccountTransportPanel";
 import AccountStatsRow from "./components/AccountStatsRow";
@@ -28,6 +29,7 @@ import { useAuth } from "@/lib/auth-context";
 import { useIsOwner } from "@/lib/use-is-owner";
 import { db } from "@/lib/firebase";
 import { normalizeBookingStatus } from "@/lib/booking-status";
+import { cancelBooking } from "@/lib/booking-approval";
 import { summarizeRatings, type ReviewDirection } from "@/lib/reviews";
 import { classifyBooking, chunk, formatYmdLabel, nightsBetween } from "./accountUtils";
 import type { MemberProfileVisibility } from "../members/memberProfileTypes";
@@ -60,6 +62,11 @@ type BookingDoc = {
   checkIn?: string;
   checkOut?: string;
   status?: string;
+  estimatedTotal?: number | null;
+  estimatedTotalCents?: number | null;
+  estimateStatus?: string;
+  pricingBreakdown?: { refundableDeposit?: number | null };
+  pricingBreakdownCents?: { refundableDeposit?: number | null };
   name?: string;
   createdAt?: unknown;
   approvedAt?: unknown;
@@ -105,6 +112,16 @@ function formatPrice(listing: ListingDoc) {
   return `$${amount}/night`;
 }
 
+function validCents(value: unknown): number | null {
+  return Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : null;
+}
+
+function legacyAmountCents(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  const cents = Math.round(value * 100);
+  return Number.isSafeInteger(cents) && Math.abs(value * 100 - cents) < 0.000001 ? cents : null;
+}
+
 async function fetchListingsByIds(ids: string[]): Promise<Map<string, ListingDoc>> {
   const map = new Map<string, ListingDoc>();
   const uniqueIds = Array.from(new Set(ids)).filter(Boolean);
@@ -113,7 +130,11 @@ async function fetchListingsByIds(ids: string[]): Promise<Map<string, ListingDoc
   for (const group of chunk(uniqueIds, 10)) {
     try {
       const snap = await getDocs(
-        query(collection(db, "listings"), where(documentId(), "in", group))
+        query(
+          collection(db, "listings"),
+          where("publicPrivacyVersion", "==", 1),
+          where(documentId(), "in", group),
+        )
       );
       snap.docs.forEach((d) => {
         map.set(d.id, { id: d.id, ...(d.data() as Omit<ListingDoc, "id">) });
@@ -148,6 +169,8 @@ export default function AccountPage() {
   const [tripListingsById, setTripListingsById] = useState<Map<string, ListingDoc>>(new Map());
   const [tripsLoading, setTripsLoading] = useState(true);
   const [tripsError, setTripsError] = useState("");
+  const [cancellingBookingId, setCancellingBookingId] = useState("");
+  const [bookingActionMessage, setBookingActionMessage] = useState("");
 
   const [reviewsWrittenIds, setReviewsWrittenIds] = useState<Set<string>>(new Set());
   const [receivedReviewsRaw, setReceivedReviewsRaw] = useState<
@@ -442,12 +465,18 @@ export default function AccountPage() {
           listingType: listingType(b.listingType),
           guestCount: typeof b.guestCount === "number" && Number.isInteger(b.guestCount) && b.guestCount >= 1 && b.guestCount <= 30 ? b.guestCount : null,
           id: b.id,
+          bookingStatus: typeof b.status === "string" ? b.status : "",
           listingId: b.listingId,
           listingTitle: title,
           destination,
           checkInLabel: formatYmdLabel(b.checkIn),
           checkOutLabel: formatYmdLabel(b.checkOut),
           nights: nightsBetween(b.checkIn, b.checkOut),
+          estimatedTotalCents: Object.prototype.hasOwnProperty.call(b, "estimatedTotalCents")
+            ? validCents(b.estimatedTotalCents) : legacyAmountCents(b.estimatedTotal),
+          estimateStatus: typeof b.estimateStatus === "string" ? b.estimateStatus : null,
+          refundableDepositCents: validCents(b.pricingBreakdownCents?.refundableDeposit)
+            ?? legacyAmountCents(b.pricingBreakdown?.refundableDeposit),
           classification: classifyBooking(normalizeBookingStatus(b.status), b.checkOut),
           reviewed: reviewsWrittenIds.has(b.id),
         });
@@ -566,6 +595,28 @@ export default function AccountPage() {
       .map((e) => ({ id: e.id, text: e.text, dateLabel: new Date(e.ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) }));
   }, [myListings, myTripsRaw, hostedBookingsRaw]);
 
+  async function handleCancelTrip(bookingId: string) {
+    if (!window.confirm("Cancel this booking inquiry or approved stay? The record will remain in your history. No payment or refund will be processed.")) return;
+    setCancellingBookingId(bookingId);
+    setBookingActionMessage("");
+    try {
+      const result = await cancelBooking(bookingId);
+      if (!result.ok) {
+        setBookingActionMessage(result.message);
+        return;
+      }
+      setMyTripsRaw((previous) => previous.map((booking) =>
+        booking.id === bookingId ? { ...booking, status: "cancelled" } : booking
+      ));
+      setBookingActionMessage("Booking cancelled. No payment or refund was processed.");
+    } catch (error) {
+      console.error("[RVNB] traveler cancellation action failed", error);
+      setBookingActionMessage("The cancellation could not be completed. Please refresh and try again.");
+    } finally {
+      setCancellingBookingId("");
+    }
+  }
+
   if (!loading && !user) {
     return (
       <main className={styles.page}>
@@ -607,6 +658,7 @@ export default function AccountPage() {
 
       <section className={styles.contentSection}>
         <div className={styles.container}>
+          <EmailVerificationNotice />
           {isOwner && (
             <Link href="/owner" className={styles.ownerShortcut}>
               <span className={styles.ownerShortcutIcon} aria-hidden="true">🛠️</span>
@@ -629,7 +681,14 @@ export default function AccountPage() {
               {user && <AccountRequestsPanel key={user.uid} uid={user.uid} />}
               {user && <AccountTransportPanel key={`transport-${user.uid}`} uid={user.uid} />}
               <AccountListingsPanel loading={listingsLoading} error={listingsError} listings={accountListings} />
-              <AccountTripsPanel loading={tripsLoading} error={tripsError} trips={trips} />
+              <AccountTripsPanel
+                loading={tripsLoading}
+                error={tripsError}
+                trips={trips}
+                cancellingId={cancellingBookingId}
+                actionMessage={bookingActionMessage}
+                onCancel={handleCancelTrip}
+              />
               <AccountReviewsToWritePanel loading={tripsLoading} opportunities={hostedReviewOpportunities} />
             </div>
 

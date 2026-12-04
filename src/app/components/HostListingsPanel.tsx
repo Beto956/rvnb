@@ -118,6 +118,9 @@ export default function HostListingsPanel({ listings, loading, error }: Props) {
                   <Link href="/host/calendar" className={styles.actionBtn}>
                     Calendar
                   </Link>
+                  <Link href={`/host/listings/${l.id}/availability`} className={styles.actionBtn}>
+                    Availability
+                  </Link>
                   <Link href={`/host/listings/${l.id}/edit`} className={styles.actionBtn}>
                     Edit
                   </Link>

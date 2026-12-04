@@ -2,6 +2,7 @@ import { initializeApp, getApps } from "firebase/app";
 import { getFirestore, connectFirestoreEmulator } from "firebase/firestore";
 import { getAuth, connectAuthEmulator, GoogleAuthProvider } from "firebase/auth";
 import { getStorage, connectStorageEmulator } from "firebase/storage";
+import { getFunctions, connectFunctionsEmulator } from "firebase/functions";
 
 /**
  * Firebase config pulled from .env.local
@@ -16,6 +17,12 @@ const firebaseConfig = {
   messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID ?? "",
   appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID ?? "",
 };
+
+if (process.env.NEXT_PUBLIC_USE_FIREBASE_EMULATORS === "true" &&
+    (process.env.NODE_ENV !== "development" ||
+     !firebaseConfig.projectId.startsWith("demo-"))) {
+  throw new Error('[RVNB] Demo mode requires development and a "demo-" project. Refusing Firebase initialization.');
+}
 
 // ✅ Only warn (don’t crash the whole app at import time)
 if (!firebaseConfig.apiKey) {
@@ -38,6 +45,7 @@ export const googleProvider = new GoogleAuthProvider();
 
 // 📦 Storage (used by listing photo uploads)
 export const storage = getStorage(app);
+export const functions = getFunctions(app, "us-central1");
 
 /**
  * OPTIONAL local Firebase emulator mode (development only).
@@ -79,6 +87,7 @@ if (wantEmulators) {
     connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
     connectFirestoreEmulator(db, "127.0.0.1", 8080);
     connectStorageEmulator(storage, "127.0.0.1", 9199);
+    connectFunctionsEmulator(functions, "127.0.0.1", 5001);
     // Surface a clear console signal that we are NOT on production.
     console.warn(
       `[RVNB] Firebase EMULATOR mode active (project "${firebaseConfig.projectId}"). ` +

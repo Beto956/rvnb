@@ -7,10 +7,19 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:unit": "node --test access-control.test.js community.test.js host-growth.test.js listing-photos.test.js listing-ratings.test.js navigation-entrypoints.test.js owner-dashboard.test.js transport.test.js unique-stays.test.js",
+    "test:unit": "node --test access-control.test.js booking-cancellation-ui.test.js community.test.js functions/demo-data.test.js host-growth.test.js info-pages.test.js listing-photos.test.js listing-ratings.test.js navigation-entrypoints.test.js owner-dashboard.test.js pricing-estimate.test.js rv-compatibility.test.js transport.test.js unique-stays.test.js",
+    "test:auth": "firebase emulators:exec --only auth --project demo-rvnb-auth-test \"node --test auth-emulator.test.js\"",
     "test:rules": "firebase emulators:exec --only firestore --project demo-rvnb-rules-test \"node --test firestore.rules.test.js\"",
     "test:rules:storage": "firebase emulators:exec --only firestore,storage --project demo-rvnb-listing-photos \"node --test storage.rules.test.js\"",
-    "emulators:demo": "firebase emulators:start --only auth,firestore,storage --project demo-rvnb-local"
+    "test:functions": "firebase emulators:exec --only auth,firestore,functions --project demo-rvnb-functions-test \"node --test functions/functions-emulator.test.js\"",
+    "emulators:demo": "firebase emulators:start --only auth,firestore,storage --project demo-rvnb-local",
+    "demo:emulators": "firebase emulators:start --only auth,firestore,storage,functions --project demo-rvnb-local",
+    "demo:seed": "node functions/demo-data.js seed",
+    "demo:privacy-migrate": "node functions/demo-data.js migrate-privacy",
+    "demo:start": "node scripts/demo.cjs",
+    "demo:export": "node scripts/demo.cjs export",
+    "test:demo": "node --test scripts/demo.test.cjs",
+    "demo:clean": "node functions/demo-data.js clean"
   },
   "dependencies": {
     "@react-google-maps/api": "^2.20.8",

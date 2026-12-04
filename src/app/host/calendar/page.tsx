@@ -6,19 +6,16 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   collection,
-  doc,
   getDocs,
   orderBy,
   query,
-  serverTimestamp,
-  setDoc,
   where,
-  writeBatch,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import { approveBooking, declineBooking } from "@/lib/booking-approval";
 import { normalizeBookingStatus } from "@/lib/booking-status";
+import { saveListingDayMeta } from "@/lib/inventory";
 import { listingType, listingTypeLabel, type ListingType } from "@/lib/listing-types";
 import {
   MAX_RANGE_DAYS,
@@ -662,24 +659,7 @@ function HostCalendarContent({
     setBulkStatus("");
 
     try {
-      const batch = writeBatch(db);
-
-      dates.forEach((dISO) => {
-        const id = dayMetaId(activeListingId, dISO);
-        const existing = dayMetaMap[id];
-        const payload: DayMeta = {
-          listingId: activeListingId,
-          hostId: activeListing.hostId,
-          date: dISO,
-          blocked: patch.blocked ?? existing?.blocked ?? false,
-          blockReason: patch.blockReason ?? existing?.blockReason ?? "",
-          signal: patch.signal ?? (existing?.signal as DaySignal) ?? "none",
-          note: patch.note ?? existing?.note ?? "",
-        };
-        batch.set(doc(db, "dayMeta", id), { ...payload, updatedAt: serverTimestamp() }, { merge: true });
-      });
-
-      await batch.commit();
+      await saveListingDayMeta(activeListingId, dates, patch);
 
       const refreshed = await fetchDayMetaRange(dates[0], dates[dates.length - 1]);
       setDayMetaMap((prev) => ({ ...prev, ...refreshed }));
@@ -795,10 +775,14 @@ function HostCalendarContent({
         note: editNote.trim(),
       };
 
+      await saveListingDayMeta(selected.listingId, [selected.dayISO], {
+        blocked: payload.blocked,
+        blockReason: payload.blockReason,
+        signal: payload.signal,
+        note: payload.note,
+      });
+
       const id = dayMetaId(selected.listingId, selected.dayISO);
-
-      await setDoc(doc(db, "dayMeta", id), { ...payload, updatedAt: serverTimestamp() }, { merge: true });
-
       setDayMetaMap((prev) => ({ ...prev, [id]: payload }));
     } catch (e: unknown) {
       const code = (e as { code?: string })?.code ?? "unknown";

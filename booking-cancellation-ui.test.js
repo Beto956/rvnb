@@ -1,0 +1,166 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+const ts = require("typescript");
+
+function renderHarness(filePath, dependencies) {
+  const slots = [];
+  let hookIndex = 0;
+  const react = {
+    useMemo: (callback) => callback(),
+    useState(initial) {
+      const slot = hookIndex++;
+      if (!(slot in slots)) slots[slot] = typeof initial === "function" ? initial() : initial;
+      return [
+        slots[slot],
+        (next) => {
+          slots[slot] = typeof next === "function" ? next(slots[slot]) : next;
+        },
+      ];
+    },
+  };
+  const modules = {
+    react,
+    "react/jsx-runtime": {
+      jsx: (type, props) => ({ type, props: props || {} }),
+      jsxs: (type, props) => ({ type, props: props || {} }),
+    },
+    "next/link": (props) => ({ type: "a", props }),
+    "@/lib/listing-types": { listingTypeLabel: (value) => value || "RV space" },
+    ...dependencies,
+  };
+  const styles = new Proxy({}, { get: (_target, key) => String(key) });
+  const exports = {};
+  const filename = path.resolve(filePath);
+  const source = readFileSync(filename, "utf8");
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      jsx: ts.JsxEmit.ReactJSX,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  vm.runInNewContext(compiled, {
+    exports,
+    require: (specifier) => {
+      if (specifier.includes(".module.css")) return styles;
+      if (Object.prototype.hasOwnProperty.call(modules, specifier)) return modules[specifier];
+      throw new Error(`Unexpected dependency ${specifier} in ${filePath}`);
+    },
+  }, { filename });
+
+  return {
+    component: exports.default,
+    render(props) {
+      hookIndex = 0;
+      return exports.default(props);
+    },
+  };
+}
+
+function walk(node, visit) {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    node.forEach((child) => walk(child, visit));
+    return;
+  }
+  if ("type" in node && "props" in node) visit(node);
+  walk(node.props?.children, visit);
+}
+
+function findButtons(tree, predicate = () => true) {
+  const found = [];
+  walk(tree, (node) => {
+    if (node.type === "button" && predicate(node)) found.push(node);
+  });
+  return found;
+}
+
+const trip = (id, classification) => ({
+  id,
+  listingId: "listing-1",
+  listingTitle: "Site One",
+  destination: "Austin, TX",
+  checkInLabel: "Jan 1, 2099",
+  checkOutLabel: "Jan 3, 2099",
+  nights: 2,
+  classification,
+  reviewed: false,
+});
+
+test("traveler can invoke cancellation for pending and approved trips only", () => {
+  const harness = renderHarness("src/app/account/components/AccountTripsPanel.tsx", {
+    "../accountUtils": {},
+    "./BookingAccessInstructions": () => null,
+  });
+  const cancelledIds = [];
+  const props = {
+    loading: false,
+    error: "",
+    trips: [trip("approved-1", "upcoming"), trip("done-1", "completed")],
+    cancellingId: "approved-1",
+    actionMessage: "",
+    onCancel: (id) => cancelledIds.push(id),
+  };
+
+  let tree = harness.render(props);
+  let cancelButton = findButtons(tree).find((button) => button.props.children === "Cancelling…");
+  assert.ok(cancelButton);
+  assert.equal(cancelButton.props.disabled, true);
+
+  props.trips = [trip("pending-1", "pending")];
+  const pendingTab = findButtons(tree).find((button) => String(button.props.children).startsWith("Pending"));
+  pendingTab.props.onClick();
+  tree = harness.render({ ...props, cancellingId: "" });
+  cancelButton = findButtons(tree).find((button) => button.props.children === "Cancel");
+  assert.ok(cancelButton);
+  cancelButton.props.onClick();
+  assert.deepEqual(cancelledIds, ["pending-1"]);
+
+  props.trips = [trip("approved-1", "upcoming"), trip("done-1", "completed")];
+  props.cancellingId = "";
+  const upcomingTab = findButtons(tree).find((button) => String(button.props.children).startsWith("Upcoming"));
+  upcomingTab.props.onClick();
+  tree = harness.render(props);
+  cancelButton = findButtons(tree).find((button) => button.props.children === "Cancel");
+  assert.ok(cancelButton);
+  cancelButton.props.onClick();
+  assert.deepEqual(cancelledIds, ["pending-1", "approved-1"]);
+  assert.equal(findButtons(tree).some((button) => button.props.children === "Cancel" && button.props.disabled), false);
+});
+
+test("host can cancel approved stays but not pending inquiries from the cancellation action", () => {
+  const harness = renderHarness("src/app/components/HostBookingRequestsPanel.tsx");
+  const cancelledIds = [];
+  const booking = (id, status) => ({
+    id,
+    listingTitle: "Site One",
+    guestLabel: "Traveler",
+    checkInLabel: "Jan 1, 2099",
+    checkOutLabel: "Jan 3, 2099",
+    nights: 2,
+    estimatedTotal: null,
+    status,
+    note: "",
+  });
+  const props = {
+    bookings: [booking("pending-1", "pending"), booking("approved-1", "approved")],
+    loading: false,
+    error: "",
+    updatingId: "approved-1",
+    onApprove: () => {},
+    onDecline: () => {},
+    onCancel: (id) => cancelledIds.push(id),
+  };
+  const tree = harness.render(props);
+  const cancelButton = findButtons(tree).find((button) => button.props.children === "Updating…");
+  assert.ok(cancelButton);
+  assert.equal(cancelButton.props.disabled, true);
+  cancelButton.props.onClick();
+  assert.deepEqual(cancelledIds, ["approved-1"]);
+  assert.equal(findButtons(tree).some((button) => button.props.children === "Cancel approved stay"), false);
+});

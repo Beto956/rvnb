@@ -109,7 +109,7 @@ export function listingFieldEdits(initial: Record<string, unknown>, next: Record
     } else edits[path] = after;
   };
   for (const [key, value] of Object.entries(next)) {
-    if (key === "accommodation" || key === "stayAmenities") visit(initial[key], value, key);
+    if (key === "accommodation" || key === "stayAmenities" || key === "rvCompatibility") visit(initial[key], value, key);
     else if (JSON.stringify(initial[key]) !== JSON.stringify(value)) edits[key] = value;
   }
   return edits;

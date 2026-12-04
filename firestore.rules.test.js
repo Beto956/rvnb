@@ -12,6 +12,7 @@ const {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   getCountFromServer,
   orderBy,
   query,
@@ -32,7 +33,11 @@ const users = {
 };
 
 function dbAs(user) {
-  return testEnv.authenticatedContext(user.uid, { email: user.email }).firestore();
+  return testEnv.authenticatedContext(user.uid, { email: user.email, email_verified: true }).firestore();
+}
+
+function dbAsUnverified(user) {
+  return testEnv.authenticatedContext(user.uid, { email: user.email, email_verified: false }).firestore();
 }
 
 function dbAsGuest() {
@@ -53,20 +58,38 @@ async function seed(path, data) {
   });
 }
 
+async function existsWithoutRules(path) {
+  let exists;
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    exists = (await getDoc(doc(context.firestore(), path))).exists();
+  });
+  return exists;
+}
+
 function listing(id = "listing-1", hostId = users.host.uid) {
-  return { id, hostId, title: "Test listing", createdAt: new Date() };
+  return {
+    id,
+    hostId,
+    title: "Test listing",
+    publicPrivacyVersion: 1,
+    createdAt: new Date(),
+  };
 }
 
 function pendingBooking(id = "booking-1") {
   return {
-    id,
     listingId: "listing-1",
     guestId: users.guest.uid,
     hostId: users.host.uid,
     checkIn: "2099-01-01",
     checkOut: "2099-01-03",
+    bookingType: "RV",
+    nights: 2,
+    estimatedTotal: null,
+    estimateStatus: "host_confirmation_required",
+    note: "",
     status: "pending",
-    createdAt: new Date(),
+    createdAt: serverTimestamp(),
   };
 }
 
@@ -76,7 +99,8 @@ function draftRequest() {
     publicVersion: 2,
     status: "draft",
     isFinalized: false,
-    createdAt: new Date(),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
 }
 
@@ -277,98 +301,24 @@ function communityInterest(userId = users.guest.uid, overrides = {}) {
 }
 
 function publicRequest(requestId = "request-1", overrides = {}) {
+  const timestamp = new Date();
   return {
     requestId,
     requesterId: users.guest.uid,
     publicVersion: 2,
     status: "open",
     isFinalized: true,
-    createdAt: new Date(),
-    finalizedAt: new Date(),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    finalizedAt: timestamp,
+    ...(overrides.status === "closed" ? { closedAt: timestamp } : {}),
     ...overrides,
   };
 }
 
-const safePublicRequestKeys = new Set([
-  "requestId", "requesterId", "publicVersion", "status", "isFinalized", "createdAt", "updatedAt",
-  "finalizedAt", "requestType", "locationText", "city", "state", "startDate", "endDate",
-  "flexibleDates", "employerName", "teamName", "teamLocation", "workersCount", "rigsCount",
-  "spotsNeeded", "representativeRole", "separateSpotsNeeded", "singleCoordinator",
-  "stayDurationType", "primaryRv", "moreThanOneRv", "additionalRvs",
-  "hookupsNeeded", "budgetMax", "budgetPeriod", "rvDetails", "note",
-]);
-
-function isSafePublicRequest(data) {
-  return data.publicVersion === 2
-    && data.status === "open"
-    && data.isFinalized === true
-    && Object.keys(data).every((key) => safePublicRequestKeys.has(key));
-}
-
-function rangesOverlap(leftCheckIn, leftCheckOut, rightCheckIn, rightCheckOut) {
-  return leftCheckIn < rightCheckOut && rightCheckIn < leftCheckOut;
-}
-
-async function approveBookingInTransaction(db, bookingId) {
-  const bookingRef = doc(db, "bookings", bookingId);
-  const initialBookingSnap = await getDoc(bookingRef);
-  const initialBooking = initialBookingSnap.data();
-  const listingId = initialBooking.listingId;
-  const listingRef = doc(db, "listings", listingId);
-  const ledgerRef = doc(db, "listingReservations", listingId);
-  const existingApproved = await getDocs(
-    query(collection(db, "bookings"), where("listingId", "==", listingId))
-  );
-  const seededRanges = existingApproved.docs
-    .filter((entry) => ["approved", "confirmed"].includes(entry.data().status))
-    .map((entry) => ({
-      bookingId: entry.id,
-      guestId: entry.data().guestId,
-      checkIn: entry.data().checkIn,
-      checkOut: entry.data().checkOut,
-    }));
-
-  await runTransaction(db, async (transaction) => {
-    const currentBookingSnap = await transaction.get(bookingRef);
-    const listingSnap = await transaction.get(listingRef);
-    const ledgerSnap = await transaction.get(ledgerRef);
-    const booking = currentBookingSnap.data();
-    const listing = listingSnap.data();
-    assert.equal(listing.hostId, users.host.uid);
-    assert.equal(booking.listingId, listingId);
-    if (!["pending", "requested"].includes(booking.status)) {
-      throw new Error("Only pending booking inquiries can be approved.");
-    }
-
-    const currentRanges = ledgerSnap.exists()
-      ? ledgerSnap.data().approvedRanges || []
-      : seededRanges;
-    const candidate = {
-      bookingId,
-      guestId: booking.guestId,
-      checkIn: booking.checkIn,
-      checkOut: booking.checkOut,
-    };
-    assert.equal(
-      currentRanges.some((range) =>
-        range.bookingId !== bookingId &&
-        rangesOverlap(candidate.checkIn, candidate.checkOut, range.checkIn, range.checkOut)
-      ),
-      false,
-      "conflicting approvals must be rejected before writes"
-    );
-
-    transaction.update(bookingRef, {
-      status: "approved",
-      approvedAt: serverTimestamp(),
-    });
-    transaction.set(ledgerRef, {
-      listingId,
-      hostId: listing.hostId,
-      approvedRanges: [...currentRanges, candidate],
-      updatedAt: serverTimestamp(),
-    }, { merge: false });
-  });
+function sourceRequestFromPublic(data) {
+  const { requestId, ...source } = data;
+  return source;
 }
 
 async function declineBookingInTransaction(db, bookingId) {
@@ -382,73 +332,6 @@ async function declineBookingInTransaction(db, bookingId) {
     assert.equal(listingSnap.data().hostId, users.host.uid);
     assert.equal(bookingSnap.data().status, "pending");
     transaction.update(bookingRef, { status: "declined", declinedAt: serverTimestamp() });
-  });
-}
-
-async function createLinkedResponseInTransaction(db, requestId, hostId = users.host.uid) {
-  const requestRef = doc(db, "spotRequestPublic", requestId);
-  const responseRef = doc(db, "hostOpportunities", `${requestId}__${hostId}`);
-
-  await runTransaction(db, async (transaction) => {
-    const requestSnap = await transaction.get(requestRef);
-    const responseSnap = await transaction.get(responseRef);
-    if (responseSnap.exists()) throw new Error("duplicate response");
-    if (!requestSnap.exists()) throw new Error("missing request");
-    const request = requestSnap.data();
-    if (request.requesterId === hostId) throw new Error("self response");
-    if (!isSafePublicRequest(request)) {
-      throw new Error("request is not finalized and open");
-    }
-    transaction.set(responseRef, {
-      requestId,
-      hostId,
-      requesterId: request.requesterId,
-      status: "new",
-      reviewStage: "submitted",
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  });
-}
-
-async function finalizeRequestInTransaction(db, requestId, requesterId = users.guest.uid) {
-  const requestRef = doc(db, "spotRequests", requestId);
-  const publicRef = doc(db, "spotRequestPublic", requestId);
-  const privateRef = doc(db, "spotRequestPrivate", requestId);
-  await runTransaction(db, async (transaction) => {
-    const requestSnap = await transaction.get(requestRef);
-    const publicSnap = await transaction.get(publicRef);
-    const privateSnap = await transaction.get(privateRef);
-    if (!requestSnap.exists()) throw new Error("missing request");
-    const current = requestSnap.data();
-    if (current.requesterId !== requesterId) throw new Error("wrong requester");
-    if (current.isFinalized === true) throw new Error("already finalized");
-    if (current.status !== "draft") throw new Error("invalid status");
-    if (privateSnap.exists() && privateSnap.data().requesterId !== requesterId) {
-      throw new Error("private owner mismatch");
-    }
-    transaction.update(requestRef, {
-      publicVersion: 2,
-      status: "open",
-      isFinalized: true,
-      finalizedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    const publicData = publicRequest(requestId, { createdAt: current.createdAt });
-    if (publicSnap.exists()) {
-      transaction.update(publicRef, publicData);
-    } else {
-      transaction.set(publicRef, publicData);
-    }
-    transaction.set(privateRef, {
-      requestId,
-      requesterId,
-      contactName: "Guest One",
-      contactEmail: users.guest.email,
-      finalNotes: "Private note",
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }, { merge: false });
   });
 }
 
@@ -473,6 +356,229 @@ test.beforeEach(async () => {
 
 test("logged-out writes are denied", async () => {
   await assertFails(testEnv.unauthenticatedContext().firestore().collection("listings").add(listing("new-listing", users.host.uid)));
+});
+
+test("public listing reads fail closed for legacy private fields while owners retain recovery access", async () => {
+  await seed("listings/legacy-private-location", {
+    id: "legacy-private-location",
+    hostId: users.host.uid,
+    title: "Legacy listing",
+    lat: 30.2672,
+    lng: -97.7431,
+    geocodeAddress: "123 Private Road",
+    rvCompatibility: { accessInstructions: "Use gate code 1234." },
+  });
+
+  await assertSucceeds(getDoc(doc(dbAsGuest(), "listings/listing-1")));
+  await assertFails(getDoc(doc(dbAsGuest(), "listings/legacy-private-location")));
+  await assertFails(getDocsFromServer(collection(dbAsGuest(), "listings")));
+  const publicListings = await assertSucceeds(getDocsFromServer(query(
+    collection(dbAsGuest(), "listings"),
+    where("publicPrivacyVersion", "==", 1),
+  )));
+  assert.deepEqual(publicListings.docs.map((snapshot) => snapshot.id), ["listing-1"]);
+  const ownerListing = await assertSucceeds(
+    getDoc(doc(dbAsHost(), "listings/legacy-private-location")),
+  );
+  assert.equal(ownerListing.data().geocodeAddress, "123 Private Road");
+  await assertSucceeds(getDocs(query(
+    collection(dbAsHost(), "listings"),
+    where("hostId", "==", users.host.uid),
+  )));
+});
+
+test("listing writes reject private address and arrival fields in public documents", async () => {
+  await assertFails(setDoc(doc(dbAsHost(), "listings/public-private-address"), {
+    ...listing("public-private-address", users.host.uid),
+    address: "123 Private Road",
+  }));
+  await assertFails(setDoc(doc(dbAsHost(), "listings/public-arrival-instructions"), {
+    ...listing("public-arrival-instructions", users.host.uid),
+    arrivalInstructions: "Use gate code 1234.",
+  }));
+});
+
+test("private listing instructions are host-only and listing creation can atomically include them", async () => {
+  const hostDb = dbAsHost();
+  const privateRef = doc(hostDb, "listingPrivate/listing-1");
+  await assertSucceeds(setDoc(privateRef, {
+    hostId: users.host.uid,
+    accessInstructions: "Use the side gate.",
+    exactLat: 30.2672,
+    exactLng: -97.7431,
+    geocodeAddress: "MANUAL_PIN",
+    placeId: "",
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDoc(privateRef));
+  await assertFails(getDoc(doc(dbAsGuest(), "listingPrivate/listing-1")));
+  await assertFails(getDoc(doc(dbAsOther(), "listingPrivate/listing-1")));
+  await assertFails(getDoc(doc(dbAsUnverified(users.host), "listingPrivate/listing-1")));
+  await assertFails(getDocs(collection(hostDb, "listingPrivate")));
+  await assertFails(updateDoc(privateRef, {
+    accessInstructions: "Use the side gate.",
+    extraPublicField: "not allowed",
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(dbAsOther(), "listingPrivate/listing-1"), {
+    hostId: users.other.uid,
+    accessInstructions: "Spoofed.",
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(dbAsUnverified(users.host), "listingPrivate/listing-1"), {
+    hostId: users.host.uid,
+    accessInstructions: "Unverified write.",
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(hostDb, "listingPrivate/listing-1"), {
+    hostId: users.host.uid,
+    accessInstructions: "x".repeat(2001),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(privateRef, {
+    hostId: users.host.uid,
+    accessInstructions: "Incomplete location.",
+    exactLat: 30.2672,
+    updatedAt: serverTimestamp(),
+  }));
+
+  const batch = writeBatch(hostDb);
+  batch.set(doc(hostDb, "listings/new-private-listing"), {
+    hostId: users.host.uid,
+    title: "New listing",
+    publicPrivacyVersion: 1,
+    lat: 30.27,
+    lng: -97.74,
+    locationPrecision: "coarse",
+  });
+  batch.set(doc(hostDb, "listingPrivate/new-private-listing"), {
+    hostId: users.host.uid,
+    accessInstructions: "Use the north entrance.",
+    exactLat: 30.2672,
+    exactLng: -97.7431,
+    updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(batch.commit());
+  const publicListing = await assertSucceeds(getDoc(doc(dbAsGuest(), "listings/new-private-listing")));
+  assert.equal(publicListing.data().lat, 30.27);
+  assert.equal(publicListing.data().lng, -97.74);
+  assert.equal(publicListing.data().exactLat, undefined);
+  await assertFails(getDoc(doc(dbAsGuest(), "listingPrivate/new-private-listing")));
+
+  const exactLocationBatch = writeBatch(hostDb);
+  exactLocationBatch.set(doc(hostDb, "listings/exact-public-location"), {
+    hostId: users.host.uid,
+    title: "Exact public location",
+    publicPrivacyVersion: 1,
+    lat: 30.2672,
+    lng: -97.7431,
+    locationPrecision: "coarse",
+  });
+  exactLocationBatch.set(doc(hostDb, "listingPrivate/exact-public-location"), {
+    hostId: users.host.uid,
+    accessInstructions: "",
+    exactLat: 30.2672,
+    exactLng: -97.7431,
+    updatedAt: serverTimestamp(),
+  });
+  await assertFails(exactLocationBatch.commit());
+
+  const missingPrecisionBatch = writeBatch(hostDb);
+  missingPrecisionBatch.set(doc(hostDb, "listings/missing-location-precision"), {
+    hostId: users.host.uid,
+    title: "Unmarked public location",
+    publicPrivacyVersion: 1,
+    lat: 30.27,
+    lng: -97.74,
+  });
+  missingPrecisionBatch.set(doc(hostDb, "listingPrivate/missing-location-precision"), {
+    hostId: users.host.uid,
+    accessInstructions: "",
+    exactLat: 30.2672,
+    exactLng: -97.7431,
+    updatedAt: serverTimestamp(),
+  });
+  await assertFails(missingPrecisionBatch.commit());
+
+  const privateCoordinatesAsPublic = writeBatch(hostDb);
+  privateCoordinatesAsPublic.set(doc(hostDb, "listings/private-coordinates-public"), {
+    hostId: users.host.uid,
+    title: "Private coordinates in public record",
+    publicPrivacyVersion: 1,
+    exactLat: 30.2672,
+    exactLng: -97.7431,
+  });
+  privateCoordinatesAsPublic.set(doc(hostDb, "listingPrivate/private-coordinates-public"), {
+    hostId: users.host.uid,
+    accessInstructions: "",
+    exactLat: 30.2672,
+    exactLng: -97.7431,
+    updatedAt: serverTimestamp(),
+  });
+  await assertFails(privateCoordinatesAsPublic.commit());
+});
+
+test("booking instructions are readable only by approved booking participants", async () => {
+  for (const status of ["approved", "pending", "declined", "cancelled"]) {
+    const bookingId = `private-${status}`;
+    await seed(`bookings/${bookingId}`, {
+      listingId: "listing-1",
+      hostId: users.host.uid,
+      guestId: users.guest.uid,
+      status,
+    });
+    await assertSucceeds(getDoc(doc(dbAsGuest(), `bookings/${bookingId}`)));
+    await seed(`bookingPrivate/${bookingId}`, {
+      listingId: "listing-1",
+      hostId: users.host.uid,
+      guestId: users.guest.uid,
+      status,
+      accessInstructions: "Use the private entrance.",
+      exactLat: 30.2672,
+      exactLng: -97.7431,
+      approvedAt: new Date(),
+    });
+    if (status === "approved") {
+      await assertSucceeds(getDoc(doc(dbAsGuest(), `bookingPrivate/${bookingId}`)));
+      await assertSucceeds(getDoc(doc(dbAsHost(), `bookingPrivate/${bookingId}`)));
+      assert.equal((await getDoc(doc(dbAsGuest(), `bookingPrivate/${bookingId}`))).data().exactLat, 30.2672);
+      await assertFails(getDoc(doc(dbAsOther(), `bookingPrivate/${bookingId}`)));
+      await assertFails(setDoc(doc(dbAsGuest(), `bookingPrivate/${bookingId}`), {
+        accessInstructions: "Client write must be denied.",
+      }));
+    } else {
+      await assertFails(getDoc(doc(dbAsGuest(), `bookingPrivate/${bookingId}`)));
+      await assertFails(getDoc(doc(dbAsHost(), `bookingPrivate/${bookingId}`)));
+      await assertFails(getDoc(doc(dbAsOther(), `bookingPrivate/${bookingId}`)));
+    }
+  }
+  await assertFails(getDocs(collection(dbAsGuest(), "bookingPrivate")));
+});
+
+test("approved participants can read an absent private snapshot without exposing it to others", async () => {
+  const approvedBookingId = "private-approved-without-instructions";
+  await seed(`bookings/${approvedBookingId}`, {
+    listingId: "listing-1",
+    hostId: users.host.uid,
+    guestId: users.guest.uid,
+    status: "approved",
+  });
+
+  const guestSnapshot = await assertSucceeds(getDoc(doc(dbAsGuest(), `bookingPrivate/${approvedBookingId}`)));
+  const hostSnapshot = await assertSucceeds(getDoc(doc(dbAsHost(), `bookingPrivate/${approvedBookingId}`)));
+  assert.equal(guestSnapshot.exists(), false);
+  assert.equal(hostSnapshot.exists(), false);
+  await assertFails(getDoc(doc(dbAsOther(), `bookingPrivate/${approvedBookingId}`)));
+
+  const pendingBookingId = "private-pending-without-instructions";
+  await seed(`bookings/${pendingBookingId}`, {
+    listingId: "listing-1",
+    hostId: users.host.uid,
+    guestId: users.guest.uid,
+    status: "pending",
+  });
+  await assertFails(getDoc(doc(dbAsGuest(), `bookingPrivate/${pendingBookingId}`)));
+  await assertFails(getDoc(doc(dbAsHost(), `bookingPrivate/${pendingBookingId}`)));
 });
 
 test("users can access only their own profile and can upgrade guest to host", async () => {
@@ -913,11 +1019,119 @@ test("hosts can create only their own listings and cannot edit another host list
   await assertFails(setDoc(doc(dbAsHost(), "listings/spoofed"), listing("spoofed", users.other.uid)));
   await assertFails(updateDoc(doc(dbAsOther(), "listings/listing-1"), { title: "changed" }));
   await assertFails(updateDoc(doc(dbAsHost(), "listings/listing-1"), { hostId: users.other.uid }));
+  await assertSucceeds(updateDoc(doc(dbAsHost(), "listings/listing-1"), { title: "Owner update" }));
+  await assertFails(deleteDoc(doc(dbAsHost(), "listings/listing-1")));
 });
 
-test("guests can create their own pending booking but not an approved booking", async () => {
+test("typed listings accept bounded itemized pricing and reject malformed pricing", async () => {
+  const typed = {
+    hostId: users.host.uid,
+    publicPrivacyVersion: 1,
+    listingType: "rv_space",
+    title: "Typed listing",
+    city: "Austin",
+    state: "TX",
+    description: "Private pad.",
+    price: 90,
+    pricingType: "Night",
+    pricing: {
+      electricityMode: "capped",
+      includedElectricityKwh: 15,
+      electricityRatePerKwh: 0.4,
+      refundableDeposit: 250,
+      cleaningFee: 35,
+      mandatoryFee: 12,
+      mandatoryFeeLabel: "Site preparation",
+      petFee: 20,
+      additionalVehicleFee: 8,
+    },
+    rvCompatibility: {
+      rvTypesAllowed: ["Class A", "Travel trailer"],
+      maxHeightFt: 13.5,
+      maxWidthFt: 8.5,
+      entranceClearanceFt: 12.5,
+      roadSurface: "gravel",
+      siteAccess: "back_in",
+      stepFreeEntrance: "available",
+      additionalParkingSpaces: 2,
+      accessInstructions: "",
+      turningLimitations: "Tight turn at the second gate.",
+      restrictions: "No oversized commercial vehicles.",
+    },
+  };
+  await assertSucceeds(setDoc(doc(dbAsHost(), "listings/typed-priced"), typed));
+  await assertSucceeds(updateDoc(doc(dbAsHost(), "listings/typed-priced"), { price: 95 }));
+  await assertSucceeds(updateDoc(doc(dbAsHost(), "listings/typed-priced"), { listingType: "land_space" }));
+  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), { listingType: "unsupported" }));
+  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), { price: 95.005 }));
+  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+    pricing: { ...typed.pricing, mandatoryFeeLabel: "" },
+  }));
+  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+    pricing: { ...typed.pricing, cleaningFee: 35.005 },
+  }));
+  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+    rvCompatibility: { ...typed.rvCompatibility, maxHeightFt: 31 },
+  }));
+  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+    rvCompatibility: { ...typed.rvCompatibility, turningLimitations: "x".repeat(501) },
+  }));
+  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+    rvCompatibility: { ...typed.rvCompatibility, stepFreeEntrance: "maybe" },
+  }));
+  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+    rvCompatibility: { ...typed.rvCompatibility, accessInstructions: "Use gate code 1234." },
+  }));
+  await assertFails(setDoc(doc(dbAsHost(), "listings/typed-priced-extra"), {
+    ...typed,
+    pricing: { ...typed.pricing, hiddenCharge: 1 },
+  }));
+  await assertFails(setDoc(doc(dbAsHost(), "listings/typed-priced-invalid"), {
+    ...typed,
+    pricing: { ...typed.pricing, mandatoryFeeLabel: "" },
+  }));
+  await assertFails(setDoc(doc(dbAsHost(), "listings/typed-priced-sub-cent"), {
+    ...typed,
+    price: 90.005,
+  }));
+  await assertFails(setDoc(doc(dbAsHost(), "listings/typed-compatibility-invalid"), {
+    ...typed,
+    rvCompatibility: { ...typed.rvCompatibility, maxHeightFt: 31 },
+  }));
+  await assertFails(setDoc(doc(dbAsHost(), "listings/typed-compatibility-extra"), {
+    ...typed,
+    rvCompatibility: { ...typed.rvCompatibility, unvalidated: true },
+  }));
+  await assertSucceeds(setDoc(doc(dbAsHost(), "listings/legacy-priced"), {
+    ...listing("legacy-priced", users.host.uid),
+    pricing: typed.pricing,
+  }));
+  await assertFails(setDoc(doc(dbAsHost(), "listings/legacy-sub-cent"), {
+    ...listing("legacy-sub-cent", users.host.uid),
+    pricePerNight: 1.005,
+  }));
+  await assertFails(setDoc(doc(dbAsHost(), "listings/legacy-priced-invalid"), {
+    ...listing("legacy-priced-invalid", users.host.uid),
+    pricing: { ...typed.pricing, extra: true },
+  }));
+});
+
+test("unverified accounts retain profile access but cannot publish listings or send booking inquiries", async () => {
+  const unverifiedUser = { uid: "unverified-guest", email: "unverified@example.com" };
+  const unverifiedDb = dbAsUnverified(unverifiedUser);
+  await assertSucceeds(setDoc(doc(unverifiedDb, "users/unverified-guest"), { email: unverifiedUser.email, role: "guest", createdAt: new Date() }));
+  await assertSucceeds(getDoc(doc(unverifiedDb, "users/unverified-guest")));
+  await assertFails(setDoc(doc(unverifiedDb, "bookings/unverified"), pendingBooking("unverified")));
+  await assertFails(setDoc(doc(dbAsUnverified(users.host), "listings/unverified"), listing("unverified", users.host.uid)));
+  await seed("bookings/unverified-host-action", pendingBooking("unverified-host-action"));
+  await assertFails(updateDoc(doc(dbAsUnverified(users.host), "bookings/unverified-host-action"), { status: "declined", declinedAt: new Date() }));
+});
+
+test("booking inquiry creation is restricted to the trusted Functions boundary", async () => {
   const guestDb = dbAsGuest();
-  await assertSucceeds(setDoc(doc(guestDb, "bookings/pending"), pendingBooking("pending")));
+  await assertFails(setDoc(doc(guestDb, "bookings/pending"), pendingBooking("pending")));
+  await assertFails(setDoc(doc(guestDb, "bookings/extra-field"), { ...pendingBooking("extra-field"), contactEmail: users.guest.email }));
+  await assertFails(setDoc(doc(guestDb, "bookings/malformed-note"), { ...pendingBooking("malformed-note"), note: { text: "invalid" } }));
   await assertFails(setDoc(doc(guestDb, "bookings/approved"), { ...pendingBooking("approved"), status: "approved" }));
   await assertFails(setDoc(doc(guestDb, "bookings/spoofed"), { ...pendingBooking("spoofed"), guestId: users.other.uid }));
 });
@@ -931,6 +1145,37 @@ test("booking reads are limited to the stored guest or host", async () => {
   await assertSucceeds(getDocs(query(collection(dbAsHost(), "bookings"), where("hostId", "==", users.host.uid))));
   await assertFails(getDocs(query(collection(dbAsGuest(), "bookings"))));
   await assertFails(getDocs(query(collection(dbAsGuest(), "bookings"), where("listingId", "==", "listing-1"))));
+});
+
+test("notification reads and read-state updates are recipient-authorized", async () => {
+  const notification = {
+    recipientId: users.guest.uid,
+    actorId: users.host.uid,
+    eventId: "booking-requested:booking-1",
+    type: "booking_requested",
+    entityId: "booking-1",
+    title: "New booking request",
+    body: "A traveler requested dates for one of your listings.",
+    readAt: null,
+    createdAt: serverTimestamp(),
+  };
+  await seed("notifications/recipient-only", notification);
+  const recipientRef = doc(dbAsGuest(), "notifications/recipient-only");
+  await assertSucceeds(getDoc(recipientRef));
+  await assertSucceeds(getDocs(query(
+    collection(dbAsGuest(), "notifications"),
+    where("recipientId", "==", users.guest.uid)
+  )));
+  await assertFails(getDoc(doc(dbAsOther(), "notifications/recipient-only")));
+  await assertFails(getDocs(query(
+    collection(dbAsOther(), "notifications"),
+    where("recipientId", "==", users.guest.uid)
+  )));
+  await assertFails(updateDoc(doc(dbAsOther(), "notifications/recipient-only"), { readAt: serverTimestamp() }));
+  await assertFails(updateDoc(recipientRef, { title: "Changed", readAt: serverTimestamp() }));
+  await assertSucceeds(updateDoc(recipientRef, { readAt: serverTimestamp() }));
+  await assertFails(updateDoc(recipientRef, { readAt: null }));
+  await assertFails(setDoc(doc(dbAsGuest(), "notifications/forged"), notification));
 });
 
 test("host dashboard bookings query (with and without the createdAt ordering) matches rules", async () => {
@@ -987,82 +1232,231 @@ test("full host calendar bookings query (ordered by checkIn) and its fallback ma
   );
 });
 
-test("multiple overlapping pending inquiries can be created without reserving dates", async () => {
+test("clients cannot create overlapping pending inquiries directly", async () => {
   const guestDb = dbAsGuest();
-  await assertSucceeds(setDoc(doc(guestDb, "bookings/pending-one"), pendingBooking("pending-one")));
-  await assertSucceeds(setDoc(doc(guestDb, "bookings/pending-two"), pendingBooking("pending-two")));
+  await assertFails(setDoc(doc(guestDb, "bookings/pending-one"), pendingBooking("pending-one")));
+  await assertFails(setDoc(doc(guestDb, "bookings/pending-two"), pendingBooking("pending-two")));
 });
 
-test("only the booking host can approve or decline and booking ownership is immutable", async () => {
+test("booking decisions and ownership changes are trusted-only", async () => {
   await seed("bookings/booking-1", pendingBooking());
   await assertFails(updateDoc(doc(dbAsOther(), "bookings/booking-1"), { status: "approved" }));
-  await assertSucceeds(updateDoc(doc(dbAsHost(), "bookings/booking-1"), { status: "approved", approvedAt: new Date() }));
+  await assertFails(updateDoc(doc(dbAsHost(), "bookings/booking-1"), { status: "approved", approvedAt: new Date() }));
+  await assertFails(updateDoc(doc(dbAsHost(), "bookings/booking-1"), { status: "declined", declinedAt: serverTimestamp() }));
   await assertFails(updateDoc(doc(dbAsHost(), "bookings/booking-1"), { guestId: users.other.uid }));
   await assertFails(updateDoc(doc(dbAsHost(), "bookings/booking-1"), { listingId: "other-listing" }));
 });
 
-test("Phase 2 approval transaction creates a missing ledger and canonicalizes approval", async () => {
+test("client transactions cannot approve bookings or create reservation ledger entries", async () => {
   await seed("bookings/booking-1", pendingBooking());
-  await approveBookingInTransaction(dbAsHost(), "booking-1");
-
-  const bookingSnap = await getDoc(doc(dbAsHost(), "bookings/booking-1"));
-  const ledgerSnap = await getDoc(doc(dbAsHost(), "listingReservations/listing-1"));
-  assert.equal(bookingSnap.data().status, "approved");
-  assert.ok(bookingSnap.data().approvedAt);
-  assert.deepEqual(ledgerSnap.data().approvedRanges, [{
-    bookingId: "booking-1",
-    guestId: users.guest.uid,
-    checkIn: "2099-01-01",
-    checkOut: "2099-01-03",
-  }]);
-  assert.equal(ledgerSnap.data().listingId, "listing-1");
-  assert.equal(ledgerSnap.data().hostId, users.host.uid);
+  const hostDb = dbAsHost();
+  const batch = writeBatch(hostDb);
+  batch.update(doc(hostDb, "bookings/booking-1"), {
+    status: "approved",
+    approvedAt: new Date(),
+    hostId: users.host.uid,
+  });
+  batch.set(doc(hostDb, "listingReservations/listing-1"), {
+    listingId: "listing-1",
+    hostId: users.host.uid,
+    approvedRanges: [{
+      bookingId: "booking-1",
+      guestId: users.guest.uid,
+      checkIn: "2099-01-01",
+      checkOut: "2099-01-03",
+    }],
+  });
+  await assertFails(batch.commit());
+  assert.equal((await getDoc(doc(hostDb, "bookings/booking-1"))).data().status, "pending");
+  assert.equal((await getDoc(doc(hostDb, "listingReservations/listing-1"))).exists(), false);
 });
 
-test("approval transaction remains host-only, immutable, and rejects conflicting dates", async () => {
+test("client-side booking approvals are denied regardless of actor or conflicting dates", async () => {
   await seed("bookings/booking-1", pendingBooking());
-  await assert.rejects(() => approveBookingInTransaction(dbAsGuest(), "booking-1"));
-  await assert.rejects(() => approveBookingInTransaction(dbAsOther(), "booking-1"));
-  await approveBookingInTransaction(dbAsHost(), "booking-1");
-  await assert.rejects(() => approveBookingInTransaction(dbAsHost(), "booking-1"), /Only pending/);
-
   await seed("bookings/booking-2", { ...pendingBooking("booking-2"), checkIn: "2099-01-02", checkOut: "2099-01-04" });
-  await assert.rejects(() => approveBookingInTransaction(dbAsHost(), "booking-2"), /conflicting approvals/);
-  const secondBooking = await getDoc(doc(dbAsHost(), "bookings/booking-2"));
-  assert.equal(secondBooking.data().status, "pending");
+  await assertFails(updateDoc(doc(dbAsHost(), "bookings/booking-1"), { status: "approved", approvedAt: new Date() }));
+  await assertFails(updateDoc(doc(dbAsHost(), "bookings/booking-2"), { status: "approved", approvedAt: new Date() }));
+  assert.equal((await getDoc(doc(dbAsHost(), "bookings/booking-1"))).data().status, "pending");
+  assert.equal((await getDoc(doc(dbAsHost(), "bookings/booking-2"))).data().status, "pending");
 });
 
-test("decline transaction is host-only and does not create a reservation", async () => {
+test("clients cannot race overlapping booking approvals or write inventory ledger documents", async () => {
+  await seed("bookings/concurrent-one", pendingBooking("concurrent-one"));
+  await seed("bookings/concurrent-two", {
+    ...pendingBooking("concurrent-two"),
+    checkIn: "2099-01-02",
+    checkOut: "2099-01-04",
+  });
+
+  const hostDb = dbAsHost();
+  const attempts = await Promise.allSettled([
+    updateDoc(doc(hostDb, "bookings/concurrent-one"), { status: "approved", approvedAt: new Date() }),
+    updateDoc(doc(hostDb, "bookings/concurrent-two"), { status: "approved", approvedAt: new Date() }),
+  ]);
+  assert.equal(attempts.filter((result) => result.status === "rejected").length, 2);
+  await assertFails(setDoc(doc(hostDb, "inventoryDays/space-a__2099-01-01"), {
+    listingId: "listing-1",
+    resourceId: "space-a",
+    date: "2099-01-01",
+    capacity: 1,
+    reservedCount: 1,
+  }));
+  await seed("listingInventory/space-a", {
+    listingId: "listing-1",
+    hostId: users.host.uid,
+    label: "Space A",
+    kind: "unit",
+    capacity: 1,
+    active: true,
+  });
+  await assertFails(deleteDoc(doc(hostDb, "listingInventory/space-a")));
+  assert.equal((await getDoc(doc(hostDb, "listingReservations/listing-1"))).exists(), false);
+});
+
+test("clients cannot race booking approval and cancellation mutations", async () => {
+  await seed("bookings/race-cancel", { ...pendingBooking("race-cancel"), status: "approved" });
+  await seed("bookings/race-approve", {
+    ...pendingBooking("race-approve"),
+    checkIn: "2099-01-02",
+    checkOut: "2099-01-04",
+  });
+  const results = await Promise.allSettled([
+    updateDoc(doc(dbAsGuest(), "bookings/race-cancel"), {
+      status: "cancelled",
+      cancelledBy: users.guest.uid,
+      cancelledAt: new Date(),
+      cancellationReason: "",
+    }),
+    updateDoc(doc(dbAsHost(), "bookings/race-approve"), {
+      status: "approved",
+      approvedAt: new Date(),
+    }),
+  ]);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 2);
+
+  const [cancelled, candidate] = await Promise.all([
+    getDoc(doc(dbAsGuest(), "bookings/race-cancel")),
+    getDoc(doc(dbAsHost(), "bookings/race-approve")),
+  ]);
+  assert.equal(cancelled.data().status, "approved");
+  assert.equal(candidate.data().status, "pending");
+});
+
+test("clients cannot decline inquiries; trusted host function handles declines", async () => {
   await seed("bookings/booking-1", pendingBooking());
   await assert.rejects(() => declineBookingInTransaction(dbAsGuest(), "booking-1"));
-  await declineBookingInTransaction(dbAsHost(), "booking-1");
+  await assert.rejects(() => declineBookingInTransaction(dbAsHost(), "booking-1"));
   const bookingSnap = await getDoc(doc(dbAsHost(), "bookings/booking-1"));
   const ledgerSnap = await getDoc(doc(dbAsHost(), "listingReservations/listing-1"));
-  assert.equal(bookingSnap.data().status, "declined");
+  assert.equal(bookingSnap.data().status, "pending");
   assert.equal(ledgerSnap.exists(), false);
 });
 
-test("legacy requested approval is authorized only for the authoritative host", async () => {
-  await seed("bookings/legacy-requested", { ...pendingBooking("legacy-requested"), status: "requested" });
-  await assert.rejects(() => approveBookingInTransaction(dbAsGuest(), "legacy-requested"));
-  await approveBookingInTransaction(dbAsHost(), "legacy-requested");
-  assert.equal((await getDoc(doc(dbAsHost(), "bookings/legacy-requested"))).data().status, "approved");
+test("travelers can cancel pending inquiries without deleting booking history", async () => {
+  await seed("bookings/pending-cancel", pendingBooking("pending-cancel"));
+  await assertFails(updateDoc(doc(dbAsHost(), "bookings/pending-cancel"), {
+    status: "cancelled", cancelledBy: users.host.uid, cancelledAt: new Date(), cancellationReason: "",
+  }));
+  await assertFails(updateDoc(doc(dbAsGuest(), "bookings/pending-cancel"), {
+    status: "cancelled", cancelledBy: users.guest.uid, cancelledAt: new Date(), cancellationReason: "",
+  }));
+  const booking = await getDoc(doc(dbAsGuest(), "bookings/pending-cancel"));
+  assert.equal(booking.exists(), true);
+  assert.equal(booking.data().status, "pending");
 });
 
-test("only the listing host can access and update its reservation ledger", async () => {
+test("direct participant cancellation cannot bypass the trusted inventory transaction", async () => {
+  const range = {
+    bookingId: "approved-cancel",
+    guestId: users.guest.uid,
+    checkIn: "2099-01-01",
+    checkOut: "2099-01-03",
+  };
+  const otherRange = {
+    bookingId: "other-approved",
+    guestId: users.other.uid,
+    checkIn: "2099-01-05",
+    checkOut: "2099-01-06",
+  };
+  await seed("bookings/approved-cancel", { ...pendingBooking("approved-cancel"), status: "approved" });
+  await seed("listingReservations/listing-1", {
+    listingId: "listing-1",
+    hostId: users.host.uid,
+    approvedRanges: [range, otherRange],
+  });
+  await assertFails(updateDoc(doc(dbAsGuest(), "bookings/approved-cancel"), {
+    status: "cancelled", cancelledBy: users.guest.uid, cancelledAt: new Date(), cancellationReason: "",
+  }));
+  await assertFails(updateDoc(doc(dbAsHost(), "bookings/approved-cancel"), {
+    status: "cancelled", cancelledBy: users.host.uid, cancelledAt: new Date(), cancellationReason: "",
+  }));
+  const booking = await getDoc(doc(dbAsGuest(), "bookings/approved-cancel"));
+  const ledger = await getDoc(doc(dbAsHost(), "listingReservations/listing-1"));
+  assert.equal(booking.data().status, "approved");
+  assert.deepEqual(ledger.data().approvedRanges, [range, otherRange]);
+});
+
+test("hosts cannot directly cancel approved stays or mutate reservation ledgers", async () => {
+  const range = {
+    bookingId: "host-cancel",
+    guestId: users.guest.uid,
+    checkIn: "2099-02-01",
+    checkOut: "2099-02-02",
+  };
+  await seed("bookings/host-cancel", { ...pendingBooking("host-cancel"), ...range, status: "approved" });
+  await seed("listingReservations/listing-1", {
+    listingId: "listing-1",
+    hostId: users.host.uid,
+    approvedRanges: [range],
+  });
+  await assertFails(updateDoc(doc(dbAsHost(), "bookings/host-cancel"), {
+    status: "cancelled", cancelledBy: users.host.uid, cancelledAt: new Date(), cancellationReason: "",
+  }));
+  const booking = await getDoc(doc(dbAsHost(), "bookings/host-cancel"));
+  const ledger = await getDoc(doc(dbAsHost(), "listingReservations/listing-1"));
+  assert.equal(booking.data().status, "approved");
+  assert.deepEqual(ledger.data().approvedRanges, [range]);
+});
+
+test("direct client cancellation writes are denied regardless of the stay date", async () => {
+  const pastBooking = {
+    ...pendingBooking("completed-cancel"),
+    checkIn: "2020-01-01",
+    checkOut: "2020-01-02",
+    status: "approved",
+  };
+  await seed("bookings/completed-cancel", pastBooking);
+  await assertFails(updateDoc(doc(dbAsGuest(), "bookings/completed-cancel"), {
+    status: "cancelled",
+    cancelledBy: users.guest.uid,
+    cancelledAt: new Date(),
+    cancellationReason: "",
+  }));
+  assert.equal((await getDoc(doc(dbAsGuest(), "bookings/completed-cancel"))).data().status, "approved");
+});
+
+test("legacy requested approvals are server-only", async () => {
+  await seed("bookings/legacy-requested", { ...pendingBooking("legacy-requested"), status: "requested" });
+  await assertFails(updateDoc(doc(dbAsGuest(), "bookings/legacy-requested"), { status: "approved", approvedAt: new Date() }));
+  await assertFails(updateDoc(doc(dbAsHost(), "bookings/legacy-requested"), { status: "approved", approvedAt: new Date() }));
+  assert.equal((await getDoc(doc(dbAsHost(), "bookings/legacy-requested"))).data().status, "requested");
+});
+
+test("only the listing host can read its reservation ledger; all client writes are denied", async () => {
   await seed("listingReservations/listing-1", { listingId: "listing-1", hostId: users.host.uid, approvedRanges: [] });
   await assertSucceeds(getDoc(doc(dbAsHost(), "listingReservations/listing-1")));
   await assertFails(getDoc(doc(dbAsGuest(), "listingReservations/listing-1")));
-  await assertSucceeds(updateDoc(doc(dbAsHost(), "listingReservations/listing-1"), { approvedRanges: [] }));
+  await assertFails(updateDoc(doc(dbAsHost(), "listingReservations/listing-1"), { approvedRanges: [] }));
   await assertFails(updateDoc(doc(dbAsOther(), "listingReservations/listing-1"), { approvedRanges: [] }));
 });
 
-test("only the listing host can manage dayMeta", async () => {
+test("hosts can read private dayMeta but only trusted Functions can write it", async () => {
   const path = "dayMeta/listing-1__2099-01-01";
   const data = { listingId: "listing-1", hostId: users.host.uid, date: "2099-01-01", blocked: true };
-  await assertSucceeds(setDoc(doc(dbAsHost(), path), data));
+  await seed(path, data);
   await assertSucceeds(getDoc(doc(dbAsHost(), path)));
   await assertFails(getDoc(doc(dbAsGuest(), path)));
+  await assertFails(setDoc(doc(dbAsHost(), path), data));
   await assertFails(setDoc(doc(dbAsOther(), path), data));
   await assertFails(setDoc(doc(dbAsHost(), "dayMeta/listing-1__2099-01-02"), { ...data, hostId: users.other.uid, date: "2099-01-02" }));
 });
@@ -1134,7 +1528,7 @@ test("host dashboard dayMeta query (no orderBy) and its index-free fallback matc
   );
 });
 
-test("bulk dayMeta batch writes (range block/unblock) respect per-document ownership", async () => {
+test("clients cannot batch-create or update trusted dayMeta calendar records", async () => {
   const dates = ["2099-03-01", "2099-03-02", "2099-03-03"];
   const hostDb = dbAsHost();
 
@@ -1146,11 +1540,9 @@ test("bulk dayMeta batch writes (range block/unblock) respect per-document owner
       { merge: true }
     );
   });
-  await assertSucceeds(ownerBatch.commit());
-
+  await assertFails(ownerBatch.commit());
   for (const date of dates) {
-    const snap = await getDoc(doc(hostDb, "dayMeta", `listing-1__${date}`));
-    assert.equal(snap.data().blocked, true);
+    assert.equal(await existsWithoutRules(`dayMeta/listing-1__${date}`), false);
   }
 
   const otherDb = dbAsOther();
@@ -1163,22 +1555,26 @@ test("bulk dayMeta batch writes (range block/unblock) respect per-document owner
     );
   });
   await assertFails(crossHostBatch.commit());
-
-  // Cross-host batch failure must be all-or-nothing: none of the owner's blocked dates change.
   for (const date of dates) {
-    const snap = await getDoc(doc(hostDb, "dayMeta", `listing-1__${date}`));
-    assert.equal(snap.data().blocked, true);
+    assert.equal(await existsWithoutRules(`dayMeta/listing-1__${date}`), false);
   }
 });
 
-test("requesters can create, read, and finalize their own request; drafts stay private", async () => {
+test("Request a Spot drafts are requester-readable but trusted Functions own mutations", async () => {
   const guestDb = dbAsGuest();
-  await assertSucceeds(setDoc(doc(guestDb, "spotRequests/request-1"), draftRequest()));
+  await assertFails(setDoc(doc(guestDb, "spotRequests/request-1"), draftRequest()));
+  await seed("spotRequests/request-1", draftRequest());
   await assertSucceeds(getDoc(doc(guestDb, "spotRequests/request-1")));
   await assertFails(getDoc(doc(dbAsOther(), "spotRequests/request-1")));
   await assertFails(getDocs(query(collection(dbAsHost(), "spotRequests"))));
   await assertFails(updateDoc(doc(dbAsOther(), "spotRequests/request-1"), { status: "open", isFinalized: true }));
-  await assertSucceeds(updateDoc(doc(guestDb, "spotRequests/request-1"), { status: "open", isFinalized: true }));
+  await assertFails(updateDoc(doc(guestDb, "spotRequests/request-1"), { status: "open", isFinalized: true }));
+  await assertFails(updateDoc(doc(guestDb, "spotRequests/request-1"), { locationText: "Austin" }));
+  await assertFails(setDoc(doc(guestDb, "spotRequestPublic/request-1"), publicRequest()));
+  await assertFails(setDoc(doc(guestDb, "spotRequestPrivate/request-1"), {
+    requestId: "request-1", requesterId: users.guest.uid,
+  }));
+  await assertFails(getDoc(doc(dbAsHost(), "spotRequestPublic/request-1")));
 });
 
 test("My Requests owner queries include all owned drafts and open requests, including host owners", async () => {
@@ -1199,22 +1595,16 @@ test("My Requests owner queries include all owned drafts and open requests, incl
   await assertFails(getDoc(doc(anonymous, "spotRequests/draft")));
 });
 
-test("draft continuation updates the same owner document and cannot edit final or transfer ownership", async () => {
+test("draft continuation cannot bypass the trusted draft mutation boundary", async () => {
   await seed("spotRequests/draft", draftRequest());
   const guestDb = dbAsGuest();
   const ref = doc(guestDb, "spotRequests/draft");
-  await assertSucceeds(runTransaction(guestDb, async (transaction) => {
-    const snapshot = await transaction.get(ref);
-    assert.equal(snapshot.data().requesterId, users.guest.uid);
-    assert.equal(snapshot.data().status, "draft");
-    transaction.update(ref, { locationText: "Austin", updatedAt: serverTimestamp() });
-  }));
-  assert.equal((await getDoc(ref)).data().locationText, "Austin");
+  assert.equal((await assertSucceeds(getDoc(ref))).data().requesterId, users.guest.uid);
   assert.equal((await getDocs(query(collection(dbAsGuest(), "spotRequests"), where("requesterId", "==", users.guest.uid)))).size, 1);
   await assertFails(updateDoc(ref, { requesterId: users.other.uid }));
   await assertFails(updateDoc(doc(dbAsOther(), "spotRequests/draft"), { locationText: "Elsewhere" }));
   await assertFails(setDoc(doc(dbAsGuest(), "spotRequestPublic/draft"), publicRequest("draft")));
-  await assertSucceeds(updateDoc(ref, { status: "open", isFinalized: true }));
+  await assertFails(updateDoc(ref, { status: "open", isFinalized: true }));
   await assertFails(updateDoc(ref, { locationText: "Overwritten" }));
   await assertFails(updateDoc(ref, { status: "draft", isFinalized: false }));
 });
@@ -1222,8 +1612,12 @@ test("draft continuation updates the same owner document and cannot edit final o
 test("My Requests responses and aggregate counts are owner-scoped and request-linked", async () => {
   await seed("spotRequestPublic/one", publicRequest("one"));
   await seed("spotRequestPublic/two", publicRequest("two"));
-  await createLinkedResponseInTransaction(dbAsHost(), "one");
-  await createLinkedResponseInTransaction(dbAsHost(), "two");
+  await seed("hostOpportunities/one__host-1", {
+    requestId: "one", hostId: users.host.uid, requesterId: users.guest.uid, status: "new",
+  });
+  await seed("hostOpportunities/two__host-1", {
+    requestId: "two", hostId: users.host.uid, requesterId: users.guest.uid, status: "new",
+  });
   const linkedQuery = (db, uid, id) => query(collection(db, "hostOpportunities"), where("requesterId", "==", uid), where("requestId", "==", id));
   const snapshot = await assertSucceeds(getDocs(linkedQuery(dbAsGuest(), users.guest.uid, "one")));
   assert.deepEqual(snapshot.docs.map((item) => item.id), ["one__host-1"]);
@@ -1242,23 +1636,15 @@ test("My Requests responses and aggregate counts are owner-scoped and request-li
   await assertSucceeds(getDocs(linkedQuery(dbAsGuest(), users.guest.uid, "one")));
 });
 
-test("request finalization transaction owns public and private writes", async () => {
+test("clients cannot publish requests or write private contact details", async () => {
   await seed("spotRequests/request-1", draftRequest());
-  await assert.rejects(() => finalizeRequestInTransaction(dbAsOther(), "request-1"));
-  await finalizeRequestInTransaction(dbAsGuest(), "request-1");
-  const requestSnap = await getDoc(doc(dbAsGuest(), "spotRequests/request-1"));
-  const privateSnap = await getDoc(doc(dbAsGuest(), "spotRequestPrivate/request-1"));
-  const publicSnap = await getDoc(doc(dbAsHost(), "spotRequestPublic/request-1"));
-  assert.equal(requestSnap.data().status, "open");
-  assert.equal(requestSnap.data().isFinalized, true);
-  assert.equal(requestSnap.data().contactEmail, undefined);
-  assert.equal(privateSnap.data().requesterId, users.guest.uid);
-  assert.equal(publicSnap.data().requestId, "request-1");
-  assert.equal(publicSnap.data().requesterId, users.guest.uid);
-  assert.equal(publicSnap.data().status, "open");
-  assert.equal(publicSnap.data().isFinalized, true);
-  assert.equal(publicSnap.data().contactEmail, undefined);
-  await assert.rejects(() => finalizeRequestInTransaction(dbAsGuest(), "request-1"), /already finalized/);
+  await assertFails(updateDoc(doc(dbAsGuest(), "spotRequests/request-1"), {
+    publicVersion: 2, status: "open", isFinalized: true,
+  }));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequestPublic/request-1"), publicRequest()));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequestPrivate/request-1"), {
+    requestId: "request-1", requesterId: users.guest.uid, contactEmail: users.guest.email,
+  }));
   await assertFails(updateDoc(doc(dbAsGuest(), "spotRequests/request-1"), { contactEmail: "private@example.com" }));
   await assertFails(updateDoc(doc(dbAsGuest(), "spotRequests/request-1"), { requesterId: users.other.uid }));
 });
@@ -1276,9 +1662,9 @@ test("hosts can query safe public projections, while source requests stay privat
   await assertFails(getDocs(query(collection(dbAsHost(), "spotRequests"))));
 });
 
-test("public projections are owner-created, deterministic, immutable, and schema-safe", async () => {
-  await seed("spotRequests/request-1", { ...draftRequest(), status: "open", isFinalized: true });
-  await assertSucceeds(setDoc(doc(dbAsGuest(), "spotRequestPublic/request-1"), publicRequest()));
+test("public projections are immutable client-side and reject private data", async () => {
+  await seed("spotRequests/request-1", draftRequest());
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequestPublic/request-1"), publicRequest()));
   await assertFails(setDoc(doc(dbAsGuest(), "spotRequestPublic/request-1"), { ...publicRequest(), contactEmail: "private@example.com" }));
   await assertFails(setDoc(doc(dbAsGuest(), "spotRequestPublic/closed"), publicRequest("closed", { status: "closed" })));
   await assertFails(setDoc(doc(dbAsGuest(), "spotRequestPublic/draft"), publicRequest("draft", { status: "draft", isFinalized: false })));
@@ -1296,21 +1682,119 @@ test("private request details are requester-only", async () => {
     contactName: "Guest One",
     contactEmail: users.guest.email,
     finalNotes: "Private note",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
-  await assertSucceeds(setDoc(doc(dbAsGuest(), "spotRequestPrivate/request-1"), privateData));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequestPrivate/request-1"), privateData));
+  await seed("spotRequestPrivate/request-1", privateData);
   await assertSucceeds(getDoc(doc(dbAsGuest(), "spotRequestPrivate/request-1")));
-  await assertSucceeds(updateDoc(doc(dbAsGuest(), "spotRequestPrivate/request-1"), { finalNotes: "Updated" }));
+  await assertFails(updateDoc(doc(dbAsGuest(), "spotRequestPrivate/request-1"), { finalNotes: "Updated" }));
   await assertFails(getDoc(doc(dbAsHost(), "spotRequestPrivate/request-1")));
   await assertFails(getDoc(doc(dbAsOther(), "spotRequestPrivate/request-1")));
   await assertFails(updateDoc(doc(dbAsGuest(), "spotRequestPrivate/request-1"), { requesterId: users.other.uid }));
 });
 
-test("linked opportunity creation is host-owned and deterministic duplicates are denied", async () => {
+test("clients cannot bypass trusted validation with valid or malformed Request a Spot drafts", async () => {
+  const valid = {
+    ...draftRequest(),
+    requestType: "Employer / Team Housing",
+    locationText: "Midland",
+    state: "TX",
+    startDate: "2027-01-10",
+    endDate: "2027-01-12",
+    workersCount: 20,
+    rigsCount: 15,
+    spotsNeeded: 15,
+    primaryRv: {
+      rigType: "5th Wheel",
+      rigLength: "45",
+      hookupsPreference: "50A + Sewer",
+      pullThroughPreference: "Preferred",
+      laundryNeed: "Any",
+      petsTraveling: false,
+    },
+    moreThanOneRv: true,
+    additionalRvs: [{
+      rigType: "Travel Trailer",
+      rigLength: "30",
+      hookupsPreference: "Any",
+      pullThroughPreference: "Any",
+      laundryNeed: "No",
+      petsTraveling: true,
+    }],
+  };
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequests/valid-fields"), valid));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequests/bad-state"), { ...valid, state: 42 }));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequests/long-note"), { ...valid, note: "x".repeat(501) }));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequests/bad-date"), { ...valid, startDate: "2027-02-31" }));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequests/reversed-dates"), { ...valid, endDate: "2027-01-10" }));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequests/bad-nested-rv"), {
+    ...valid,
+    primaryRv: { ...valid.primaryRv, unexpected: true },
+  }));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequests/bad-additional-rvs-container"), {
+    ...valid,
+    additionalRvs: "not-an-array",
+  }));
+});
+
+test("Request a Spot private fields are bounded and strictly typed", async () => {
+  await seed("spotRequests/private-source", { ...draftRequest(), status: "open", isFinalized: true });
+  const privateRef = doc(dbAsGuest(), "spotRequestPrivate/private-source");
+  const validPrivate = {
+    requestId: "private-source",
+    requesterId: users.guest.uid,
+    contactName: "Guest One",
+    contactEmail: users.guest.email,
+    contactPhone: "555-0100",
+    bestContactMethod: "Email",
+    openToNearby: true,
+    notifyMatches: false,
+    finalNotes: "Private details",
+    priorityPreferences: ["Safe Area", "Full Hookups"],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  await assertFails(setDoc(privateRef, validPrivate));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequestPrivate/bad-contact"), {
+    ...validPrivate, requestId: "bad-contact", contactName: 123,
+  }));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequestPrivate/long-notes"), {
+    ...validPrivate, requestId: "long-notes", finalNotes: "x".repeat(1001),
+  }));
+  await assertFails(setDoc(doc(dbAsGuest(), "spotRequestPrivate/bad-preferences"), {
+    ...validPrivate, requestId: "bad-preferences", priorityPreferences: [{ hidden: true }],
+  }));
+});
+
+test("requesters cannot bypass trusted request closure; hosts cannot read closed projections", async () => {
+  const publicProjection = publicRequest("closable");
+  await seed("spotRequests/closable", sourceRequestFromPublic(publicProjection));
+  await seed("spotRequestPublic/closable", publicProjection);
+  await assertFails(updateDoc(doc(dbAsGuest(), "spotRequests/closable"), {
+    status: "closed",
+    closedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(doc(dbAsGuest(), "spotRequestPublic/closable"), {
+    status: "closed",
+    closedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDoc(doc(dbAsHost(), "spotRequestPublic/closable")));
+  await assertFails(setDoc(doc(dbAsHost(), "hostOpportunities/closable__host-1"), {
+    requestId: "closable",
+    hostId: users.host.uid,
+    requesterId: users.guest.uid,
+  }));
+});
+
+test("linked opportunity writes require the trusted callable and remain participant-scoped", async () => {
   await seed("spotRequestPublic/request-1", publicRequest());
   const path = "hostOpportunities/request-1__host-1";
-  const data = { requestId: "request-1", hostId: users.host.uid, requesterId: users.guest.uid, email: "private@example.com" };
-  await assertSucceeds(setDoc(doc(dbAsHost(), path), data));
+  const data = { requestId: "request-1", hostId: users.host.uid, requesterId: users.guest.uid };
   await assertFails(setDoc(doc(dbAsHost(), path), data));
+  await seed(path, data);
   await assertSucceeds(getDoc(doc(dbAsHost(), path)));
   await assertSucceeds(getDoc(doc(dbAsGuest(), path)));
   await assertFails(getDoc(doc(dbAsOther(), path)));
@@ -1318,26 +1802,20 @@ test("linked opportunity creation is host-owned and deterministic duplicates are
   await assertFails(getDocs(query(collection(dbAsOther(), "hostOpportunities"), where("hostId", "==", users.host.uid))));
 });
 
-test("linked response transaction validates finalized requests and deterministic ownership", async () => {
+test("clients cannot create linked responses for open, closed, malformed, or own requests", async () => {
   await seed("spotRequestPublic/request-1", publicRequest());
-  await assert.rejects(() => createLinkedResponseInTransaction(dbAsOther(), "request-1"));
-  await createLinkedResponseInTransaction(dbAsHost(), "request-1");
-  const responseSnap = await getDoc(doc(dbAsHost(), "hostOpportunities/request-1__host-1"));
-  assert.equal(responseSnap.data().requestId, "request-1");
-  assert.equal(responseSnap.data().hostId, users.host.uid);
-  assert.equal(responseSnap.data().requesterId, users.guest.uid);
-  await assert.rejects(() => createLinkedResponseInTransaction(dbAsHost(), "request-1"), /duplicate response/);
-
+  const response = { requestId: "request-1", hostId: users.host.uid, requesterId: users.guest.uid };
+  await assertFails(setDoc(doc(dbAsHost(), "hostOpportunities/request-1__host-1"), response));
+  await assertFails(setDoc(doc(dbAsOther(), "hostOpportunities/request-1__other-1"), {
+    ...response, hostId: users.other.uid,
+  }));
+  await assertFails(setDoc(doc(dbAsGuest(), "hostOpportunities/request-1__guest-1"), {
+    ...response, hostId: users.guest.uid, requesterId: users.guest.uid,
+  }));
   await seed("spotRequestPublic/closed", publicRequest("closed", { status: "closed" }));
-  await seed("spotRequestPublic/unsafe", { ...publicRequest("unsafe"), publicVersion: 1 });
-  await seed("spotRequestPublic/malformed-v2", { ...publicRequest("malformed-v2"), contactEmail: "private@example.com" });
-  await seed("spotRequestPublic/draft", publicRequest("draft", { status: "draft", isFinalized: false }));
-  await seed("spotRequestPublic/self", publicRequest("self", { requesterId: users.host.uid }));
-  await assert.rejects(() => createLinkedResponseInTransaction(dbAsHost(), "closed"));
-  await assert.rejects(() => createLinkedResponseInTransaction(dbAsHost(), "unsafe"));
-  await assert.rejects(() => createLinkedResponseInTransaction(dbAsHost(), "malformed-v2"));
-  await assert.rejects(() => createLinkedResponseInTransaction(dbAsHost(), "draft"));
-  await assert.rejects(() => createLinkedResponseInTransaction(dbAsHost(), "self"), /self response/);
+  await assertFails(setDoc(doc(dbAsHost(), "hostOpportunities/closed__host-1"), {
+    ...response, requestId: "closed",
+  }));
 });
 
 function genericOpportunity(overrides = {}) {
@@ -1761,6 +2239,26 @@ async function seedOwnerDatasets() {
   await seed("communityPosts/post-1", communityPost({ status: "removed" }));
   await seed("communityPosts/post-1/replies/reply-1", communityReply({ status: "removed" }));
   await seed("communityReports/report-1", communityReport());
+  await seed("messageReports/message-report-1", {
+    conversationId: "conversation-1",
+    messageId: "message-1",
+    reporterId: users.guest.uid,
+    reason: "other",
+    details: "",
+    status: "new",
+    createdAt: new Date(),
+  });
+  await seed("prospectiveHostInquiries/inquiry-1", {
+    ownerId: users.guest.uid,
+    contactEmail: users.guest.email,
+    displayName: "Guest One",
+    city: "Dallas",
+    region: "TX",
+    propertyType: "rv_space",
+    message: "I may have an RV space available.",
+    status: "new",
+    createdAt: new Date(),
+  });
   await seed("bookings/booking-completed", completedBooking());
   await seed("reviews/booking-completed_guest-1", travelerReview());
   await seed("reviewReports/report-1", reviewReport());
@@ -1803,6 +2301,10 @@ test("owner can read every dashboard dataset, including private and removed reco
   await assertSucceeds(getDocs(collection(ownerDb, "reviews")));
   await assertSucceeds(getDoc(doc(ownerDb, "reviewReports/report-1")));
   await assertSucceeds(getDocs(collection(ownerDb, "reviewReports")));
+  await assertSucceeds(getDoc(doc(ownerDb, "messageReports/message-report-1")));
+  await assertSucceeds(getDocs(collection(ownerDb, "messageReports")));
+  await assertSucceeds(getDoc(doc(ownerDb, "prospectiveHostInquiries/inquiry-1")));
+  await assertSucceeds(getDocs(collection(ownerDb, "prospectiveHostInquiries")));
   // Server-side aggregation used by the dashboard overview
   await assertSucceeds(getCountFromServer(collection(ownerDb, "bookings")));
   await assertSucceeds(getCountFromServer(collection(ownerDb, "communityReports")));
@@ -1820,6 +2322,10 @@ test("anonymous visitors, members, and hosts are denied owner-only reads", async
     await assertFails(getDocs(collection(db, "communityReports")));
     await assertFails(getDoc(doc(db, "reviewReports/report-1")));
     await assertFails(getDocs(collection(db, "reviewReports")));
+    await assertFails(getDoc(doc(db, "messageReports/message-report-1")));
+    await assertFails(getDocs(collection(db, "messageReports")));
+    await assertFails(getDoc(doc(db, "prospectiveHostInquiries/inquiry-1")));
+    await assertFails(getDocs(collection(db, "prospectiveHostInquiries")));
     await assertFails(getDocs(collection(db, "transportInterest")));
   }
   // Cross-user private records stay private for non-owners
@@ -1875,6 +2381,10 @@ test("owner administrative writes remain denied across collections", async () =>
   await assertFails(deleteDoc(doc(ownerDb, "communityPosts/post-1")));
   await assertFails(updateDoc(doc(ownerDb, "communityReports/report-1"), { status: "resolved" }));
   await assertFails(deleteDoc(doc(ownerDb, "communityReports/report-1")));
+  await assertFails(updateDoc(doc(ownerDb, "messageReports/message-report-1"), { status: "resolved" }));
+  await assertFails(deleteDoc(doc(ownerDb, "messageReports/message-report-1")));
+  await assertFails(updateDoc(doc(ownerDb, "prospectiveHostInquiries/inquiry-1"), { status: "reviewed" }));
+  await assertFails(deleteDoc(doc(ownerDb, "prospectiveHostInquiries/inquiry-1")));
   // No writing reports as someone else.
   await assertFails(setDoc(doc(ownerDb, "reviewReports/spoofed"), reviewReport({ reporterId: users.guest.uid })));
   // No writes to transport, requests, reviews, or other members' profiles.
@@ -1900,4 +2410,86 @@ test("owner claim does not change existing member and host workflows", async () 
   await assertSucceeds(getDoc(doc(guestDb, "communityReports/report-1")));
   await assertSucceeds(getDoc(doc(guestDb, "bookings/booking-1")));
   await assertSucceeds(getDoc(doc(hostDb, "bookings/booking-1")));
+});
+
+test("marketplace conversations and messages are participant-readable but client writes and reports are denied", async () => {
+  await seed("bookings/message-booking", pendingBooking("message-booking"));
+  await seed("conversations/message-booking", {
+    bookingId: "message-booking",
+    guestId: users.guest.uid,
+    hostId: users.host.uid,
+    participantIds: [users.guest.uid, users.host.uid],
+    unreadCounts: { [users.guest.uid]: 0, [users.host.uid]: 1 },
+  });
+  await seed("conversations/message-booking/messages/message-1", {
+    senderId: users.guest.uid,
+    body: "I will arrive after 5 pm.",
+  });
+  const spotResponseId = `spot-request__${users.host.uid}`;
+  await seed(`conversations/${spotResponseId}`, {
+    contextType: "spot_response",
+    responseId: spotResponseId,
+    requestId: "spot-request",
+    guestId: users.guest.uid,
+    hostId: users.host.uid,
+    participantIds: [users.guest.uid, users.host.uid],
+  });
+  await seed(`conversations/${spotResponseId}/messages/message-1`, {
+    senderId: users.host.uid,
+    body: "Is your request still open?",
+  });
+  await seed("messageReports/report-1", {
+    reporterId: users.guest.uid,
+    conversationId: "message-booking",
+    messageId: "message-1",
+    reason: "other",
+  });
+
+  await assertSucceeds(getDoc(doc(dbAsGuest(), "conversations/message-booking")));
+  await assertSucceeds(getDoc(doc(dbAsHost(), "conversations/message-booking")));
+  await assertSucceeds(getDoc(doc(dbAsGuest(), `conversations/${spotResponseId}`)));
+  await assertSucceeds(getDoc(doc(dbAsHost(), `conversations/${spotResponseId}`)));
+  await assertSucceeds(getDoc(doc(dbAsGuest(), `conversations/${spotResponseId}/messages/message-1`)));
+  await assertSucceeds(getDoc(doc(dbAsGuest(), "conversations/message-booking/messages/message-1")));
+  await assertFails(getDoc(doc(dbAsOther(), "conversations/message-booking")));
+  await assertFails(getDoc(doc(dbAsOther(), "conversations/message-booking/messages/message-1")));
+  await assertFails(getDoc(doc(dbAsOther(), `conversations/${spotResponseId}`)));
+  await assertFails(getDoc(doc(dbAsOther(), `conversations/${spotResponseId}/messages/message-1`)));
+  await assertSucceeds(getDocs(query(
+    collection(dbAsGuest(), "conversations"),
+    where("guestId", "==", users.guest.uid),
+  )));
+  await assertSucceeds(getDocs(query(
+    collection(dbAsHost(), "conversations"),
+    where("hostId", "==", users.host.uid),
+  )));
+  await assertFails(getDocs(query(
+    collection(dbAsOther(), "conversations"),
+    where("guestId", "==", users.guest.uid),
+  )));
+
+  await assertFails(setDoc(doc(dbAsGuest(), "conversations/fake"), {
+    bookingId: "message-booking",
+    participantIds: [users.guest.uid, users.other.uid],
+  }));
+  await assertFails(setDoc(doc(dbAsGuest(), "conversations/message-booking/messages/fake"), {
+    senderId: users.guest.uid,
+    body: "Forged client message",
+  }));
+  await assertFails(updateDoc(doc(dbAsGuest(), `conversations/${spotResponseId}`), {
+    guestId: users.other.uid,
+  }));
+  await assertFails(setDoc(doc(dbAsHost(), `conversations/${spotResponseId}/messages/fake`), {
+    senderId: users.host.uid,
+    body: "Forged client message",
+  }));
+  await assertFails(updateDoc(doc(dbAsGuest(), "conversations/message-booking"), {
+    unreadCounts: { [users.guest.uid]: 0, [users.host.uid]: 0 },
+  }));
+  await assertFails(getDoc(doc(dbAsGuest(), "messageReports/report-1")));
+  await assertFails(setDoc(doc(dbAsGuest(), "messageReports/fake"), {
+    reporterId: users.guest.uid,
+    reason: "other",
+  }));
+  await assertSucceeds(getDoc(doc(dbAsOwner(), "messageReports/report-1")));
 });

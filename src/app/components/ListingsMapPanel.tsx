@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useJsApiLoader } from "@react-google-maps/api";
 import styles from "./listingsMapPanel.module.css";
 import { hasListingCoordinates } from "@/lib/listing-location";
+import { approximatePublicCoordinates } from "@/lib/location-privacy";
 
 type MapListing = {
   id: string;
@@ -14,6 +15,7 @@ type MapListing = {
   displayPriceLabel: string;
   lat?: number;
   lng?: number;
+  locationPrecision?: "coarse";
 };
 
 type Props = {
@@ -35,7 +37,30 @@ function escapeHtml(value: string) {
     .replaceAll("'", "&#039;");
 }
 
-export default function ListingsMapPanel({ listings, selection }: Props) {
+export default function ListingsMapPanel(props: Props) {
+  if (process.env.NEXT_PUBLIC_USE_FIREBASE_EMULATORS === "true" ||
+      !process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY) {
+    return (
+      <div style={wrap}>
+        <div style={topRow}>
+          <div style={title}>Browse by location</div>
+          <div style={metaPill}>
+            {props.listings.filter(hasListingCoordinates).length} of {props.listings.length} mapped
+          </div>
+        </div>
+        <div style={fallbackBox}>
+          <div style={fallbackTitle}>Maps unavailable</div>
+          <div style={fallbackText}>
+            Listing cards remain available. Maps are disabled in demo mode or without a configured key.
+          </div>
+        </div>
+      </div>
+    );
+  }
+  return <ConnectedListingsMapPanel {...props} />;
+}
+
+function ConnectedListingsMapPanel({ listings, selection }: Props) {
   const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || "";
   const { isLoaded, loadError } = useJsApiLoader({
     id: "rvnb-google-maps",
@@ -48,7 +73,13 @@ export default function ListingsMapPanel({ listings, selection }: Props) {
   const infoWindowRef = useRef<GoogleInfoWindowInstance | null>(null);
 
   const mappableListings = useMemo(() => {
-    return listings.filter(hasListingCoordinates);
+    return listings.flatMap((listing) => {
+      if (!hasListingCoordinates(listing)) return [];
+      const location = listing.locationPrecision === "coarse"
+        ? { lat: listing.lat, lng: listing.lng }
+        : approximatePublicCoordinates(listing.lat, listing.lng);
+      return location ? [{ ...listing, ...location }] : [];
+    });
   }, [listings]);
 
   const mapReady = Boolean(apiKey) && isLoaded && !loadError;

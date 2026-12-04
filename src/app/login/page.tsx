@@ -79,10 +79,8 @@ function LoginInner() {
     } catch (err: unknown) {
       console.error(err);
       const code = String((err as { code?: string })?.code || "");
-      if (code.includes("auth/invalid-credential") || code.includes("auth/wrong-password")) {
+      if (code.includes("auth/invalid-credential") || code.includes("auth/wrong-password") || code.includes("auth/user-not-found")) {
         setError("❌ Incorrect email or password.");
-      } else if (code.includes("auth/user-not-found")) {
-        setError("❌ No account found with that email.");
       } else if (code.includes("auth/too-many-requests")) {
         setError("❌ Too many attempts. Try again in a bit.");
       } else {
@@ -106,14 +104,14 @@ function LoginInner() {
     setLoading(true);
     try {
       await sendPasswordResetEmail(auth, e);
-      setMessage("📩 Password reset email sent. Check your inbox (and spam).");
+      setMessage("If an account matches that email, a password reset link will be sent. Check your inbox and spam folder.");
     } catch (err: unknown) {
       console.error(err);
       const code = String((err as { code?: string })?.code || "");
       if (code.includes("auth/user-not-found")) {
-        setError("❌ No account found with that email.");
+        setMessage("If an account matches that email, a password reset link will be sent. Check your inbox and spam folder.");
       } else {
-        setError("❌ Could not send reset email. Try again.");
+        setError("❌ Could not process the reset request. Check the email address and try again.");
       }
     } finally {
       setLoading(false);

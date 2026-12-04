@@ -1,6 +1,7 @@
 "use client";
 
 import styles from "./hostDashboard.module.css";
+import Link from "next/link";
 import { listingTypeLabel, type ListingType } from "@/lib/listing-types";
 
 export type HostBookingRequestData = {
@@ -13,6 +14,9 @@ export type HostBookingRequestData = {
   checkOutLabel: string;
   nights: number;
   estimatedTotal: number | null;
+  estimatedTotalCents?: number | null;
+  estimateStatus?: string | null;
+  refundableDepositCents?: number | null;
   status: "pending" | "approved" | "declined" | "cancelled" | "other";
   note: string;
 };
@@ -24,6 +28,7 @@ type Props = {
   updatingId: string;
   onApprove: (bookingId: string) => void;
   onDecline: (bookingId: string) => void;
+  onCancel: (bookingId: string) => void;
 };
 
 function statusChipClass(status: HostBookingRequestData["status"]) {
@@ -41,6 +46,7 @@ export default function HostBookingRequestsPanel({
   updatingId,
   onApprove,
   onDecline,
+  onCancel,
 }: Props) {
   const pendingCount = bookings.filter((b) => b.status === "pending").length;
 
@@ -84,8 +90,24 @@ export default function HostBookingRequestsPanel({
                   {b.listingType && <div className={styles.panelSub}>{listingTypeLabel(b.listingType)}{b.guestCount ? ` · ${b.guestCount} guests` : ""}</div>}
                   <div className={styles.bookingDates}>
                     {b.checkInLabel} → {b.checkOutLabel} · {b.nights} night
-                    {b.nights === 1 ? "" : "s"} · {b.estimatedTotal === null ? "Total to be confirmed by host" : `$${b.estimatedTotal} estimate`}
+                    {b.nights === 1 ? "" : "s"} · {b.estimatedTotalCents !== undefined
+                      ? b.estimatedTotalCents === null ? "Total to be confirmed by host" : `$${(b.estimatedTotalCents / 100).toFixed(2)} known-charges estimate`
+                      : b.estimatedTotal === null ? "Total to be confirmed by host" : `$${b.estimatedTotal.toFixed(2)} known-charges estimate`}
                   </div>
+                  {b.refundableDepositCents !== null && b.refundableDepositCents !== undefined && b.refundableDepositCents > 0 && (
+                    <div className={styles.panelSub}>
+                      Refundable deposit, separate from estimate: ${(b.refundableDepositCents / 100).toFixed(2)}.
+                    </div>
+                  )}
+                  {b.estimatedTotal !== null && b.estimateStatus !== "fixed_estimate" && (
+                    <div className={styles.panelSub}>
+                      {b.estimateStatus === "variable_charges_excluded"
+                        ? "Known charges only; variable electricity or other costs are not included."
+                        : b.estimateStatus === "host_confirmation_required"
+                          ? "Pricing requires host confirmation."
+                          : "Pricing status is unavailable; confirm before approval."}
+                    </div>
+                  )}
                 </div>
 
                 <span className={`${styles.statusChip} ${statusChipClass(b.status)}`}>
@@ -113,8 +135,23 @@ export default function HostBookingRequestsPanel({
                   >
                     {updatingId === b.id ? "Updating…" : "Decline"}
                   </button>
+                  <Link className={styles.approveBtn} href={`/account/messages?bookingId=${encodeURIComponent(b.id)}`}>Message traveler</Link>
                 </div>
-              ) : null}
+              ) : b.status === "approved" ? (
+                <div className={styles.bookingActionsRow}>
+                  <button
+                    type="button"
+                    className={styles.declineBtn}
+                    onClick={() => onCancel(b.id)}
+                    disabled={updatingId === b.id}
+                  >
+                    {updatingId === b.id ? "Updating…" : "Cancel approved stay"}
+                  </button>
+                  <Link className={styles.approveBtn} href={`/account/messages?bookingId=${encodeURIComponent(b.id)}`}>Message traveler</Link>
+                </div>
+              ) : <div className={styles.bookingActionsRow}>
+                <Link className={styles.approveBtn} href={`/account/messages?bookingId=${encodeURIComponent(b.id)}`}>Message traveler</Link>
+              </div>}
             </div>
           ))}
         </div>

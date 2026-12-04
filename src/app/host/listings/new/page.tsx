@@ -3,7 +3,7 @@
 import React, { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { setDoc, doc, collection, serverTimestamp } from "firebase/firestore";
+import { doc, collection, serverTimestamp, writeBatch } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 
@@ -15,6 +15,7 @@ import HostListingForm, {
   backLink,
   buildListingFields,
   buildLocationFields,
+  buildPublicLocationFields,
   geocodeCityState,
   hero,
   heroSub,
@@ -61,15 +62,32 @@ export default function NewListingPage() {
         createdAt: serverTimestamp(),
       };
 
-      const location = buildLocationFields(values, geo);
-      if (location) Object.assign(basePayload, location);
+      const exactLocation = buildLocationFields(values, geo);
+      const publicLocation = exactLocation ? buildPublicLocationFields(exactLocation) : null;
+      if (exactLocation && !publicLocation) {
+        throw new Error("The listing location is outside valid coordinate ranges.");
+      }
+      if (publicLocation) Object.assign(basePayload, publicLocation);
 
       if (!created.current || created.current.uid !== userUid) {
         created.current = { uid: userUid, id: doc(collection(db, "listings")).id, saved: false };
       }
       const target = created.current;
       if (target.saved) delete basePayload.createdAt;
-      await setDoc(doc(db, "listings", target.id), basePayload, { merge: true });
+      const batch = writeBatch(db);
+      batch.set(doc(db, "listings", target.id), basePayload, { merge: true });
+      batch.set(doc(db, "listingPrivate", target.id), {
+        hostId: userUid,
+        accessInstructions: values.privateAccessInstructions.trim(),
+        ...(exactLocation ? {
+          exactLat: exactLocation.lat,
+          exactLng: exactLocation.lng,
+          geocodeAddress: exactLocation.formattedAddress ?? exactLocation.address ?? "",
+          placeId: exactLocation.placeId ?? "",
+        } : {}),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
       target.saved = true;
       return target.id;
     } catch (e) {

@@ -17,6 +17,9 @@ import stayStyles from "./stayFields.module.css";
 import { auth } from "@/lib/firebase";
 import { EMPTY_ACCOMMODATION, LISTING_TYPES, isAccommodation, listingType, validateAccommodation, type Accommodation, type ListingType } from "@/lib/listing-types";
 import { amenityProjections, type StayAmenities } from "@/lib/stay-amenities";
+import { isValidMoneyAmount, validatePricingDetails, type PricingDetails } from "@/lib/pricing-estimate";
+import { EMPTY_RV_COMPATIBILITY, RV_TYPES, validateRvCompatibility, type RvCompatibility } from "@/lib/rv-compatibility";
+import { approximatePublicCoordinates } from "@/lib/location-privacy";
 
 export type Hookups = "Full" | "Partial" | "None";
 export type PricingType = "Night" | "Weekly" | "Monthly";
@@ -26,6 +29,7 @@ export type GeocodeResult =
       ok: true;
       address?: string;
       formattedAddress?: string;
+      geocodeAddress?: string;
       lat: number;
       lng: number;
       placeId?: string;
@@ -64,6 +68,7 @@ export async function geocodeCityState(
         ok: true,
         address: data.address,
         formattedAddress: data.formattedAddress,
+        geocodeAddress: data.geocodeAddress,
         lat: data.lat,
         lng: data.lng,
         placeId: data.placeId,
@@ -94,6 +99,9 @@ export type ListingFormValues = {
   stateCode: string;
   price: number;
   pricingType: PricingType;
+  pricing: PricingDetails;
+  rvCompatibility: RvCompatibility;
+  privateAccessInstructions: string;
   maxLengthFt: number;
   hookups: Hookups;
   description: string;
@@ -128,6 +136,19 @@ export const DEFAULT_LISTING_FORM_VALUES: ListingFormValues = {
   stateCode: "",
   price: 35,
   pricingType: "Night",
+  pricing: {
+    electricityMode: "unconfirmed",
+    includedElectricityKwh: 0,
+    electricityRatePerKwh: 0,
+    refundableDeposit: 0,
+    cleaningFee: 0,
+    mandatoryFee: 0,
+    mandatoryFeeLabel: "",
+    petFee: 0,
+    additionalVehicleFee: 0,
+  },
+  rvCompatibility: { ...EMPTY_RV_COMPATIBILITY },
+  privateAccessInstructions: "",
   maxLengthFt: 35,
   hookups: "Full",
   description: "",
@@ -191,9 +212,14 @@ export function validateListingForm(values: ListingFormValues): string | null {
   if (!t || t.length > 200) return "Please enter a listing title, up to 200 characters.";
   if (!c || c.length > 120) return "Please enter a city, up to 120 characters.";
   if (s.length !== 2) return "State must be 2 letters (example: TX).";
-  if (!Number.isFinite(values.price) || values.price < 0 || values.price > 1000000) return "Price must be from 0 to 1,000,000.";
+  if (!isValidMoneyAmount(values.price)) return "Price must be from 0 to 1,000,000 and use whole cents.";
   if (!["Night", "Weekly", "Monthly"].includes(values.pricingType)) return "Choose a billing period.";
+  const pricingError = validatePricingDetails(values.pricing);
+  if (pricingError) return pricingError;
+  const compatibilityError = validateRvCompatibility(values.rvCompatibility);
+  if (compatibilityError) return compatibilityError;
   if (values.description.trim().length > 800) return "Description must be up to 800 characters.";
+  if (values.privateAccessInstructions.length > 2000) return "Private arrival instructions must be up to 2,000 characters.";
   if (values.listingType && !listingType(values.listingType)) return "Select a supported listing type.";
   if (isAccommodation(values.listingType)) {
     if (!values.description.trim()) return "Describe the accommodation.";
@@ -204,8 +230,13 @@ export function validateListingForm(values: ListingFormValues): string | null {
     return "Max length must be 0 or more.";
   }
 
-  if (values.manualLocationEnabled && (values.manualLat === null || values.manualLng === null)) {
-    return "Manual location is enabled — please drop a pin on the map (or turn manual location off).";
+  if (values.manualLocationEnabled) {
+    if (values.manualLat === null || values.manualLng === null) {
+      return "Manual location is enabled — please drop a pin on the map (or turn manual location off).";
+    }
+    if (approximatePublicCoordinates(values.manualLat, values.manualLng) === null) {
+      return "The selected map pin must be within valid latitude and longitude ranges.";
+    }
   }
 
   return null;
@@ -220,9 +251,11 @@ export function buildListingFields(values: ListingFormValues): Record<string, un
     title: values.title.trim(),
     city: values.city.trim(),
     state: values.stateCode.trim().toUpperCase(),
+    publicPrivacyVersion: 1,
 
     price: Number(values.price) || 0,
     pricingType: values.pricingType,
+    pricing: values.pricing,
     description: values.description.trim(),
     nearbyAttractions: values.nearbyAttractions.trim(),
     ...(values.listingType ? { listingType: values.listingType } : {}),
@@ -236,6 +269,7 @@ export function buildListingFields(values: ListingFormValues): Record<string, un
 
     maxLengthFt: Number(values.maxLengthFt) || 0,
     hookups: values.hookups,
+    rvCompatibility: { ...values.rvCompatibility, accessInstructions: "" },
 
     power: toPowerValue(values.power30, values.power50),
     water: toWaterValue(values.water),
@@ -262,9 +296,10 @@ export function buildListingFields(values: ListingFormValues): Record<string, un
 export function buildLocationFields(
   values: ListingFormValues,
   geo: GeocodeResult | null
-): Record<string, unknown> | null {
+): Extract<GeocodeResult, { ok: true }> | null {
   if (values.manualLocationEnabled && values.manualLat !== null && values.manualLng !== null) {
     return {
+      ok: true,
       lat: values.manualLat,
       lng: values.manualLng,
       geocodeAddress: "MANUAL_PIN",
@@ -273,6 +308,7 @@ export function buildLocationFields(
   }
   if (geo && geo.ok === true) {
     return {
+      ok: true,
       lat: geo.lat,
       lng: geo.lng,
       placeId: geo.placeId ?? "",
@@ -280,6 +316,13 @@ export function buildLocationFields(
     };
   }
   return null;
+}
+
+export function buildPublicLocationFields(
+  location: Extract<GeocodeResult, { ok: true }>
+): { lat: number; lng: number; locationPrecision: "coarse" } | null {
+  const coordinates = approximatePublicCoordinates(location.lat, location.lng);
+  return coordinates ? { ...coordinates, locationPrecision: "coarse" } : null;
 }
 
 /** Amenity fields stored as a single string on the listing doc. */
@@ -340,6 +383,8 @@ export default function HostListingForm({
 
   const [price, setPrice] = useState<number>(initialValues.price);
   const [pricingType, setPricingType] = useState<PricingType>(initialValues.pricingType);
+  const [pricing, setPricing] = useState<PricingDetails>(initialValues.pricing);
+  const [rvCompatibility, setRvCompatibility] = useState<RvCompatibility>(initialValues.rvCompatibility);
   const [isPriceFocused, setIsPriceFocused] = useState(false);
 
   const [maxLengthFt, setMaxLengthFt] = useState<number>(initialValues.maxLengthFt);
@@ -347,6 +392,7 @@ export default function HostListingForm({
 
   const [description, setDescription] = useState(initialValues.description);
   const [nearbyAttractions, setNearbyAttractions] = useState(initialValues.nearbyAttractions);
+  const [privateAccessInstructions, setPrivateAccessInstructions] = useState(initialValues.privateAccessInstructions);
 
   const [power30, setPower30] = useState(initialValues.power30);
   const [power50, setPower50] = useState(initialValues.power50);
@@ -414,10 +460,13 @@ export default function HostListingForm({
       stateCode,
       price,
       pricingType,
+      pricing,
+      rvCompatibility,
       maxLengthFt,
       hookups,
       description,
       nearbyAttractions,
+      privateAccessInstructions,
       power30,
       power50,
       water,
@@ -446,10 +495,13 @@ export default function HostListingForm({
       stateCode,
       price,
       pricingType,
+      pricing,
+      rvCompatibility,
       maxLengthFt,
       hookups,
       description,
       nearbyAttractions,
+      privateAccessInstructions,
       power30,
       power50,
       water,
@@ -476,6 +528,10 @@ export default function HostListingForm({
 
   async function handleSubmit() {
     if (locked.current || photoPreparing) return;
+    if (!auth.currentUser?.emailVerified) {
+      setSaveError("Verify your email before creating or editing a listing. Visit your account to resend the verification email.");
+      return;
+    }
     const error = validateListingForm(values);
     if (error) { setSaveError(error); return; }
     locked.current = true;
@@ -570,8 +626,8 @@ export default function HostListingForm({
               Set exact location manually (recommended for rural)
             </div>
             <div style={{ opacity: 0.8, fontSize: 12, marginTop: 2 }}>
-              If enabled, you&apos;ll drop a pin and we&apos;ll save its lat/lng
-              (overrides auto-geocode).
+              If enabled, you&apos;ll drop a private exact pin. Public maps show an
+              approximate location; approved travelers can access the exact pin.
             </div>
           </div>
         </label>
@@ -612,6 +668,7 @@ export default function HostListingForm({
               style={{ ...priceInput, paddingLeft: showDollar ? 22 : 12 }}
               type="number"
               min={0}
+              step="0.01"
               value={price}
               onChange={(e) => setPrice(Math.max(0, Number(e.target.value)))}
               onFocus={() => setIsPriceFocused(true)}
@@ -637,6 +694,59 @@ export default function HostListingForm({
             </option>
           </select>
         </div>
+      </div>
+
+      <div style={{ ...mutedBox, marginTop: 14 }}>
+        <h3 style={{ margin: "0 0 8px" }}>Fees and electricity</h3>
+        <p style={tinyHelp}>Shown separately from rent. Variable electricity is excluded from estimates and requires host confirmation. Deposits are listed separately and are not part of the estimated stay cost.</p>
+        <label style={label} htmlFor="listing-electricity-mode">Electricity billing</label>
+        <select
+          id="listing-electricity-mode"
+          style={selectFull}
+          value={pricing.electricityMode}
+          onChange={(event) => setPricing((current) => ({ ...current, electricityMode: event.target.value as PricingDetails["electricityMode"] }))}
+        >
+          <option value="unconfirmed">Not specified — confirm with host</option>
+          <option value="included">Included, no usage charge</option>
+          <option value="capped">Included up to a usage cap; excess is variable</option>
+          <option value="metered">Metered; actual usage is variable</option>
+        </select>
+        {(pricing.electricityMode === "capped" || pricing.electricityMode === "metered") && (
+          <div style={{ ...row2, marginTop: 10 }}>
+            {pricing.electricityMode === "capped" && (
+              <label style={label} htmlFor="listing-electricity-cap">Included kWh per night
+                <input id="listing-electricity-cap" style={input} type="number" min={0} max={10000} step="0.1" value={pricing.includedElectricityKwh} onChange={(event) => setPricing((current) => ({ ...current, includedElectricityKwh: Number(event.target.value) }))} />
+              </label>
+            )}
+            <label style={label} htmlFor="listing-electricity-rate">Variable rate per kWh
+              <input id="listing-electricity-rate" style={input} type="number" min={0} max={1000000} step="0.01" value={pricing.electricityRatePerKwh} onChange={(event) => setPricing((current) => ({ ...current, electricityRatePerKwh: Number(event.target.value) }))} />
+            </label>
+          </div>
+        )}
+        <div style={{ ...row2, marginTop: 10 }}>
+          <label style={label} htmlFor="listing-cleaning-fee">Mandatory cleaning fee per stay
+            <input id="listing-cleaning-fee" style={input} type="number" min={0} max={1000000} step="0.01" value={pricing.cleaningFee} onChange={(event) => setPricing((current) => ({ ...current, cleaningFee: Number(event.target.value) }))} />
+          </label>
+          <label style={label} htmlFor="listing-other-fee">Other mandatory fee per stay
+            <input id="listing-other-fee" style={input} type="number" min={0} max={1000000} step="0.01" value={pricing.mandatoryFee} onChange={(event) => setPricing((current) => ({ ...current, mandatoryFee: Number(event.target.value) }))} />
+          </label>
+        </div>
+        {pricing.mandatoryFee > 0 && (
+          <label style={{ ...label, display: "block", marginTop: 10 }} htmlFor="listing-other-fee-label">Mandatory fee name
+            <input id="listing-other-fee-label" style={input} maxLength={80} value={pricing.mandatoryFeeLabel} onChange={(event) => setPricing((current) => ({ ...current, mandatoryFeeLabel: event.target.value }))} />
+          </label>
+        )}
+        <div style={{ ...row2, marginTop: 10 }}>
+          <label style={label} htmlFor="listing-deposit">Refundable deposit (shown separately)
+            <input id="listing-deposit" style={input} type="number" min={0} max={1000000} step="0.01" value={pricing.refundableDeposit} onChange={(event) => setPricing((current) => ({ ...current, refundableDeposit: Number(event.target.value) }))} />
+          </label>
+          <label style={label} htmlFor="listing-pet-fee">Optional pet fee per pet
+            <input id="listing-pet-fee" style={input} type="number" min={0} max={1000000} step="0.01" value={pricing.petFee} onChange={(event) => setPricing((current) => ({ ...current, petFee: Number(event.target.value) }))} />
+          </label>
+        </div>
+        <label style={{ ...label, display: "block", marginTop: 10 }} htmlFor="listing-extra-vehicle-fee">Optional additional-vehicle fee per vehicle
+          <input id="listing-extra-vehicle-fee" style={input} type="number" min={0} max={1000000} step="0.01" value={pricing.additionalVehicleFee} onChange={(event) => setPricing((current) => ({ ...current, additionalVehicleFee: Number(event.target.value) }))} />
+        </label>
       </div>
 
       {!accommodationMode && <div style={fieldBlock}>
@@ -680,6 +790,55 @@ export default function HostListingForm({
         </select>
       </div>}
 
+      {!accommodationMode && <div style={{ ...mutedBox, marginTop: 14 }}>
+        <h3 style={{ margin: "0 0 8px" }}>RV size, access, and compatibility</h3>
+        <p style={tinyHelp}>Unknown limits remain unconfirmed; only list RV types and clearances you have checked at the property.</p>
+        <div style={row2}>
+          <label style={label} htmlFor="listing-max-height">Maximum RV height (ft)
+            <input id="listing-max-height" style={input} type="number" min={6} max={30} step="0.1" value={rvCompatibility.maxHeightFt ?? ""} onChange={(event) => setRvCompatibility((current) => ({ ...current, maxHeightFt: event.target.value === "" ? null : Number(event.target.value) }))} />
+          </label>
+          <label style={label} htmlFor="listing-max-width">Maximum RV width (ft)
+            <input id="listing-max-width" style={input} type="number" min={6} max={15} step="0.1" value={rvCompatibility.maxWidthFt ?? ""} onChange={(event) => setRvCompatibility((current) => ({ ...current, maxWidthFt: event.target.value === "" ? null : Number(event.target.value) }))} />
+          </label>
+        </div>
+        <div style={{ ...row2, marginTop: 10 }}>
+          <label style={label} htmlFor="listing-entrance-clearance">Lowest entrance clearance (ft)
+            <input id="listing-entrance-clearance" style={input} type="number" min={6} max={30} step="0.1" value={rvCompatibility.entranceClearanceFt ?? ""} onChange={(event) => setRvCompatibility((current) => ({ ...current, entranceClearanceFt: event.target.value === "" ? null : Number(event.target.value) }))} />
+          </label>
+          <label style={label} htmlFor="listing-extra-parking">Additional vehicle spaces
+            <input id="listing-extra-parking" style={input} type="number" min={0} max={50} step={1} value={rvCompatibility.additionalParkingSpaces ?? ""} onChange={(event) => setRvCompatibility((current) => ({ ...current, additionalParkingSpaces: event.target.value === "" ? null : Number(event.target.value) }))} />
+          </label>
+        </div>
+        <div style={{ ...row2, marginTop: 10 }}>
+          <label style={label} htmlFor="listing-road-surface">Access road surface
+            <select id="listing-road-surface" style={selectFull} value={rvCompatibility.roadSurface} onChange={(event) => setRvCompatibility((current) => ({ ...current, roadSurface: event.target.value as RvCompatibility["roadSurface"] }))}>
+              <option value="unknown">Not confirmed</option><option value="paved">Paved</option><option value="gravel">Gravel</option><option value="dirt">Dirt</option><option value="mixed">Mixed</option>
+            </select>
+          </label>
+          <label style={label} htmlFor="listing-site-access">Site access
+            <select id="listing-site-access" style={selectFull} value={rvCompatibility.siteAccess} onChange={(event) => setRvCompatibility((current) => ({ ...current, siteAccess: event.target.value as RvCompatibility["siteAccess"] }))}>
+              <option value="unknown">Not confirmed</option><option value="pull_through">Pull-through</option><option value="back_in">Back-in</option><option value="both">Pull-through or back-in</option>
+            </select>
+          </label>
+        </div>
+        <label style={{ ...label, display: "block", marginTop: 10 }} htmlFor="listing-step-free-entrance">Step-free entrance (host-described)
+          <select id="listing-step-free-entrance" style={selectFull} value={rvCompatibility.stepFreeEntrance} onChange={(event) => setRvCompatibility((current) => ({ ...current, stepFreeEntrance: event.target.value as RvCompatibility["stepFreeEntrance"] }))}>
+            <option value="unknown">Not confirmed</option><option value="available">Available</option><option value="unavailable">Unavailable</option>
+          </select>
+        </label>
+        <fieldset style={{ border: 0, margin: "10px 0 0", padding: 0 }}>
+          <legend style={label}>RV types confirmed to fit (leave unchecked if unknown)</legend>
+          <div style={amenityWrap}>{RV_TYPES.map((type) => <Checkbox key={type} label={type} checked={rvCompatibility.rvTypesAllowed.includes(type)} onChange={(checked) => setRvCompatibility((current) => ({ ...current, rvTypesAllowed: checked ? [...current.rvTypesAllowed, type] : current.rvTypesAllowed.filter((item) => item !== type) }))} />)}</div>
+        </fieldset>
+        <p style={tinyHelp}>Keep gate codes and private arrival instructions out of public listing details. Share sensitive access information only with authorized booking participants.</p>
+        <label style={{ ...label, display: "block", marginTop: 10 }} htmlFor="listing-turning-limitations">Turning limitations
+          <textarea id="listing-turning-limitations" style={textarea} maxLength={500} value={rvCompatibility.turningLimitations} onChange={(event) => setRvCompatibility((current) => ({ ...current, turningLimitations: event.target.value }))} />
+        </label>
+        <label style={{ ...label, display: "block", marginTop: 10 }} htmlFor="listing-rv-restrictions">Vehicle/site restrictions
+          <textarea id="listing-rv-restrictions" style={textarea} maxLength={500} value={rvCompatibility.restrictions} onChange={(event) => setRvCompatibility((current) => ({ ...current, restrictions: event.target.value }))} />
+        </label>
+      </div>}
+
       <div style={fieldBlock}>
         <label style={label} htmlFor="listing-description">{accommodationMode ? "Accommodation description (required)" : "Spot description (optional)"}</label>
         <textarea
@@ -709,6 +868,23 @@ export default function HostListingForm({
         <div style={counterRow}>
           <span style={tinyHelp}>Helps guests see what&apos;s around your location.</span>
           <span style={tinyHelp}>{nearbyAttractions.length}/500</span>
+        </div>
+      </div>
+
+      <div style={fieldBlock}>
+        <label style={label} htmlFor="listing-private-arrival">Private arrival instructions (optional)</label>
+        <p style={tinyHelp}>Only you and travelers with an approved reservation can access these instructions. They are stored separately from your public listing. Approved travelers receive a snapshot; edits apply to future approvals.</p>
+        <textarea
+          id="listing-private-arrival"
+          style={textarea}
+          value={privateAccessInstructions}
+          onChange={(event) => setPrivateAccessInstructions(event.target.value)}
+          placeholder="Gate code, arrival directions, or other sensitive access details..."
+          maxLength={2000}
+        />
+        <div style={counterRow}>
+          <span style={tinyHelp}>Do not put sensitive details in your public description.</span>
+          <span style={tinyHelp}>{privateAccessInstructions.length}/2000</span>
         </div>
       </div>
 

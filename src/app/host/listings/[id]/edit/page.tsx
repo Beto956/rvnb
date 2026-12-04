@@ -4,11 +4,13 @@ import React, { useEffect, useRef, useState } from "react";
 import type { PhotoFields } from "@/lib/listing-photos";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { deleteField, doc, getDoc, updateDoc } from "firebase/firestore";
+import { deleteField, doc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import { listingFieldEdits, listingType, readAccommodation } from "@/lib/listing-types";
 import { normalizeStayAmenities } from "@/lib/stay-amenities";
+import { normalizePricingDetails } from "@/lib/pricing-estimate";
+import { normalizeRvCompatibility } from "@/lib/rv-compatibility";
 
 import HostGuard from "../../../../components/HostGuard";
 import HostListingForm, {
@@ -21,6 +23,7 @@ import HostListingForm, {
   backLink,
   buildListingFields,
   buildLocationFields,
+  buildPublicLocationFields,
   geocodeCityState,
   hero,
   heroSub,
@@ -41,10 +44,14 @@ type LoadState =
       hadAutoCoords: boolean;
       /** Listing had any stored lat/lng (auto-geocoded or manual pin) when loaded. */
       hadCoords: boolean;
+      /** Exact coordinates remain host-private; fall back to legacy public coordinates for migration. */
+      exactLocation: Extract<GeocodeResult, { ok: true }> | null;
       /** Raw amenity strings as stored, so untouched legacy values are written back unchanged. */
       rawAmenities: RawAmenities;
       /** Stored amenity values that did not map to any checkbox (shown to the host). */
       legacyHints: Partial<Record<AmenityField, string>>;
+      /** Sensitive legacy field still exists on the publicly readable listing document. */
+      hasPublicLegacyAccessInstructions: boolean;
     };
 
 type RawAmenities = { power: string; water: string; sewer: string; laundry: string };
@@ -108,7 +115,7 @@ function safePricingType(v: unknown): PricingType {
 }
 
 /** Reverse of buildListingFields: maps a stored listing doc back into form values. */
-function listingToFormValues(data: ListingDoc): ListingFormValues {
+function listingToFormValues(data: ListingDoc, privateData: ListingDoc = {}): ListingFormValues {
   const legacyAmenities =
     data.amenities && typeof data.amenities === "object"
       ? (data.amenities as Record<string, unknown>)
@@ -119,9 +126,13 @@ function listingToFormValues(data: ListingDoc): ListingFormValues {
   const sewer = readString(data.sewer);
   const laundry = readString(data.laundry);
 
-  const lat = readNumber(data.lat);
-  const lng = readNumber(data.lng);
-  const isManualPin = data.geocodeAddress === "MANUAL_PIN" && lat !== null && lng !== null;
+  const privateLat = readNumber(privateData.exactLat);
+  const privateLng = readNumber(privateData.exactLng);
+  const hasPrivateCoordinates = privateLat !== null && privateLng !== null;
+  const lat = hasPrivateCoordinates ? privateLat : readNumber(data.lat);
+  const lng = hasPrivateCoordinates ? privateLng : readNumber(data.lng);
+  const geocodeAddress = readString(privateData.geocodeAddress) || readString(data.geocodeAddress);
+  const isManualPin = geocodeAddress === "MANUAL_PIN" && lat !== null && lng !== null;
 
   return {
     listingType: listingType(data.listingType) ?? "",
@@ -132,6 +143,9 @@ function listingToFormValues(data: ListingDoc): ListingFormValues {
     stateCode: readString(data.state).trim().toUpperCase(),
     price: readNumber(data.price) ?? readNumber(data.pricePerNight) ?? 0,
     pricingType: safePricingType(data.pricingType),
+    pricing: normalizePricingDetails(data.pricing),
+    rvCompatibility: normalizeRvCompatibility(data.rvCompatibility),
+    privateAccessInstructions: readString(privateData.accessInstructions),
     maxLengthFt: readNumber(data.maxLengthFt) ?? 0,
     hookups: safeHookups(data.hookups),
     description: readString(data.description),
@@ -222,27 +236,57 @@ function EditListingContent() {
           setLoadState({ kind: "not-authorized" });
           return;
         }
-        const values = listingToFormValues(data);
-        const hadCoords = readNumber(data.lat) !== null && readNumber(data.lng) !== null;
+        const privateSnap = await getDoc(doc(db, "listingPrivate", listingId));
+        if (cancelled) return;
+        const privateData = privateSnap.exists() ? privateSnap.data() as ListingDoc : {};
+        const values = listingToFormValues(data, privateData);
+        const privateLat = readNumber(privateData.exactLat);
+        const privateLng = readNumber(privateData.exactLng);
+        const hasPrivateCoordinates = privateLat !== null && privateLng !== null;
+        const exactLat = hasPrivateCoordinates ? privateLat : readNumber(data.lat);
+        const exactLng = hasPrivateCoordinates ? privateLng : readNumber(data.lng);
+        const exactLocation: Extract<GeocodeResult, { ok: true }> | null =
+          exactLat !== null && exactLng !== null
+            ? {
+                ok: true,
+                lat: exactLat,
+                lng: exactLng,
+                geocodeAddress: readString(privateData.geocodeAddress) || readString(data.geocodeAddress),
+                formattedAddress: readString(privateData.geocodeAddress) || readString(data.geocodeAddress),
+                placeId: readString(privateData.placeId) || readString(data.placeId),
+              }
+            : null;
+        const hadCoords = exactLocation !== null;
+        const geocodeAddress = readString(privateData.geocodeAddress) || readString(data.geocodeAddress);
         // An empty-string geocodeAddress marks coordinates kept after a failed geocode for a
         // changed location (see handleSave); treat them as needing a fresh geocode next save.
         const hadAutoCoords =
-          !values.manualLocationEnabled && hadCoords && data.geocodeAddress !== "";
+          !values.manualLocationEnabled && hadCoords && geocodeAddress !== "";
         const rawAmenities: RawAmenities = {
           power: readString(data.power),
           water: readString(data.water),
           sewer: readString(data.sewer),
           laundry: readString(data.laundry),
         };
+        const rawCompatibility = data.rvCompatibility && typeof data.rvCompatibility === "object"
+          ? data.rvCompatibility as Record<string, unknown> : {};
+        const hasPublicLegacyAccessInstructions =
+          typeof rawCompatibility.accessInstructions === "string"
+          && rawCompatibility.accessInstructions.trim().length > 0;
         setLoadState({
           kind: "ready",
           photos: data,
           values,
           hadAutoCoords,
           hadCoords,
+          exactLocation,
           rawAmenities,
           legacyHints: unrecognizedAmenities(rawAmenities),
+          hasPublicLegacyAccessInstructions,
         });
+        if (hasPublicLegacyAccessInstructions) {
+          setStatus("⚠️ This listing contains legacy arrival instructions in a publicly readable field. Saving is blocked until an owner-authorized audit and migration are completed.");
+        }
       } catch (e) {
         console.error(e);
         if (!cancelled) {
@@ -260,6 +304,10 @@ function EditListingContent() {
     if (loadState.kind !== "ready") return;
 
     setStatus("");
+    if (loadState.hasPublicLegacyAccessInstructions) {
+      setStatus("⚠️ This listing contains legacy arrival instructions in a publicly readable field. Saving is blocked until an owner-authorized audit and migration are completed.");
+      return;
+    }
     const err = validateListingForm(values);
     if (err) {
       setStatus(`⚠️ ${err}`);
@@ -306,35 +354,57 @@ function EditListingContent() {
         if (!recognized) updates[field] = raw[field];
       });
 
+      let exactLocation = loadState.exactLocation;
       if (!locationUnchanged) {
         let geo: GeocodeResult | null = null;
         if (!values.manualLocationEnabled && c && s) {
           geo = await geocodeCityState(c, s);
         }
-        const location = buildLocationFields(values, geo);
-        if (location) {
-          Object.assign(updates, location);
+        const resolvedLocation = buildLocationFields(values, geo);
+        if (resolvedLocation) {
+          exactLocation = resolvedLocation;
         } else if (geo && geo.ok === false && geo.status === "ZERO_RESULTS") {
           // The geocoder genuinely found no match for the new location: clear the old pin
           // (same outcome as create when no location can be resolved).
-          updates.lat = deleteField();
-          updates.lng = deleteField();
-          updates.placeId = deleteField();
-          updates.geocodeAddress = deleteField();
+          exactLocation = null;
         } else if (loadState.hadCoords) {
           // Network error, non-OK response, or any other geocoder status: keep the existing
-          // lat/lng/placeId instead of wiping them, and warn the host. geocodeAddress is set to
-          // "" so a previous MANUAL_PIN the host turned off (or that went stale) is not restored
-          // as a manual pin on next load, and the next save retries geocoding.
-          updates.geocodeAddress = "";
+          // exact pin instead of wiping it, and warn the host. Clear its address marker so a
+          // previous MANUAL_PIN is not restored after the host turns manual mode off.
+          exactLocation = exactLocation ? { ...exactLocation, geocodeAddress: "", formattedAddress: "" } : null;
           geocodeWarning = `⚠️ Changes saved, but we couldn't look up the map location for ${c}, ${s} right now. The previous map location was kept for now — try saving again later, or set a manual pin.`;
         } else {
           // Same failure, but the listing never had coordinates: nothing to keep.
+          exactLocation = null;
           geocodeWarning = `⚠️ Changes saved, but we couldn't look up the map location for ${c}, ${s} right now, so this listing has no map location yet — try saving again later, or set a manual pin.`;
         }
       }
 
-      await updateDoc(doc(db, "listings", listingId), updates);
+      if (exactLocation) {
+        const publicLocation = buildPublicLocationFields(exactLocation);
+        if (!publicLocation) throw new Error("The listing location is outside valid coordinate ranges.");
+        Object.assign(updates, publicLocation);
+      } else {
+        updates.lat = deleteField();
+        updates.lng = deleteField();
+      }
+      updates.placeId = deleteField();
+      updates.geocodeAddress = deleteField();
+
+      const batch = writeBatch(db);
+      batch.update(doc(db, "listings", listingId), updates);
+      batch.set(doc(db, "listingPrivate", listingId), {
+        hostId: userUid,
+        accessInstructions: values.privateAccessInstructions.trim(),
+        ...(exactLocation ? {
+          exactLat: exactLocation.lat,
+          exactLng: exactLocation.lng,
+          geocodeAddress: exactLocation.geocodeAddress ?? exactLocation.address ?? "",
+          placeId: exactLocation.placeId ?? "",
+        } : {}),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
 
       if (geocodeWarning) {
         // Stay on the page so the warning is visible.

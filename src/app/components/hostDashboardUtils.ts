@@ -20,6 +20,7 @@ export type HostAnalyticsBooking = {
   checkOut: string;
   nights: number;
   estimatedTotal: number | null;
+  estimatedTotalCents?: number | null;
   status: HostAnalyticsBookingStatus;
   // Safe display label only — never a fabricated name (see host/page.tsx guestLabel logic).
   guestLabel?: string;
@@ -179,10 +180,23 @@ export function getUpcomingBookings(
     });
 }
 
+function estimatedTotalCents(booking: HostAnalyticsBooking): number {
+  const savedCents = booking.estimatedTotalCents;
+  if (typeof savedCents === "number" && Number.isSafeInteger(savedCents) && savedCents >= 0) {
+    return savedCents;
+  }
+  if (booking.estimatedTotal === null || !Number.isFinite(booking.estimatedTotal) || booking.estimatedTotal < 0) {
+    return 0;
+  }
+  const cents = Math.round(booking.estimatedTotal * 100);
+  return Number.isSafeInteger(cents) ? cents : 0;
+}
+
 export function getLifetimeRevenue(bookings: HostAnalyticsBooking[]): number {
-  return bookings
+  const cents = bookings
     .filter((b) => b.status !== "cancelled")
-    .reduce((sum, b) => sum + (b.estimatedTotal !== null && Number.isFinite(b.estimatedTotal) ? b.estimatedTotal : 0), 0);
+    .reduce((sum, b) => sum + estimatedTotalCents(b), 0);
+  return cents / 100;
 }
 
 export function getRevenueLast30Days(
@@ -192,7 +206,7 @@ export function getRevenueLast30Days(
   const windowStart = startOfDay(addDays(now, -29));
   const windowEnd = endOfDay(now);
 
-  return bookings
+  const cents = bookings
     .filter((b) => b.status !== "cancelled")
     .reduce((sum, b) => {
       const start = parseYmd(b.checkIn);
@@ -200,11 +214,12 @@ export function getRevenueLast30Days(
 
       const t = start.getTime();
       if (t >= windowStart.getTime() && t <= windowEnd.getTime()) {
-        return sum + (b.estimatedTotal !== null && Number.isFinite(b.estimatedTotal) ? b.estimatedTotal : 0);
+        return sum + estimatedTotalCents(b);
       }
 
       return sum;
     }, 0);
+  return cents / 100;
 }
 
 export function getRevenueThisMonth(
@@ -214,7 +229,7 @@ export function getRevenueThisMonth(
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const monthEnd = endOfDay(now);
 
-  return bookings
+  const cents = bookings
     .filter((b) => b.status !== "cancelled")
     .reduce((sum, b) => {
       const start = parseYmd(b.checkIn);
@@ -222,11 +237,12 @@ export function getRevenueThisMonth(
 
       const t = start.getTime();
       if (t >= monthStart.getTime() && t <= monthEnd.getTime()) {
-        return sum + (b.estimatedTotal !== null && Number.isFinite(b.estimatedTotal) ? b.estimatedTotal : 0);
+        return sum + estimatedTotalCents(b);
       }
 
       return sum;
     }, 0);
+  return cents / 100;
 }
 
 export function getMonthlyRevenueBreakdown(
@@ -242,14 +258,14 @@ export function getMonthlyRevenueBreakdown(
 
       const key = toMonthKey(start);
       const current = buckets.get(key) ?? 0;
-      buckets.set(key, current + (b.estimatedTotal !== null && Number.isFinite(b.estimatedTotal) ? b.estimatedTotal : 0));
+      buckets.set(key, current + estimatedTotalCents(b));
     });
 
   return Array.from(buckets.entries())
     .map(([key, revenue]) => ({
       key,
       label: monthKeyToLabel(key),
-      revenue,
+      revenue: revenue / 100,
     }))
     .sort((a, b) => (a.key < b.key ? 1 : -1));
 }
@@ -266,7 +282,7 @@ export function getRevenuePerListing(
       const current = byListing.get(b.listingId) ?? 0;
       byListing.set(
         b.listingId,
-        current + (b.estimatedTotal !== null && Number.isFinite(b.estimatedTotal) ? b.estimatedTotal : 0)
+        current + estimatedTotalCents(b)
       );
     });
 
@@ -274,7 +290,7 @@ export function getRevenuePerListing(
     .map((listing) => ({
       listingId: listing.id,
       title: listing.title || "Untitled Listing",
-      revenue: byListing.get(listing.id) ?? 0,
+      revenue: (byListing.get(listing.id) ?? 0) / 100,
     }))
     .sort((a, b) => b.revenue - a.revenue);
 }

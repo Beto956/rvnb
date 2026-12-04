@@ -18,7 +18,19 @@ type Props = {
 
 const USA_CENTER: LatLng = { lat: 39.8283, lng: -98.5795 };
 
-export default function HostLocationPicker({
+export default function HostLocationPicker(props: Props) {
+  if (process.env.NEXT_PUBLIC_USE_FIREBASE_EMULATORS === "true" ||
+      !process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY) {
+    return (
+      <div role="note" style={{ minHeight: props.height ?? 340, padding: 16 }}>
+        Manual map pin placement is disabled in demo mode or without a configured key.
+      </div>
+    );
+  }
+  return <ConnectedHostLocationPicker {...props} />;
+}
+
+function ConnectedHostLocationPicker({
   height = 340,
   initialValue = null,
   defaultCenter = USA_CENTER,

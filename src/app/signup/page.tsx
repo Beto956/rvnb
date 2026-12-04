@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { createUserWithEmailAndPassword } from "firebase/auth";
+import { createUserWithEmailAndPassword, sendEmailVerification } from "firebase/auth";
 import { auth, db } from "../../lib/firebase";
 import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { useRouter } from "next/navigation";
@@ -17,12 +17,14 @@ export default function SignupPage() {
   const [role, setRole] = useState<Role>("guest");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+  const [accountCreated, setAccountCreated] = useState(false);
 
   const handleSignup = async () => {
     setMsg("");
     if (!email || !password) return setMsg("Enter email + password.");
 
     setSaving(true);
+    let accountWasCreated = false;
     try {
       const cred = await createUserWithEmailAndPassword(auth, email, password);
 
@@ -32,10 +34,15 @@ export default function SignupPage() {
         createdAt: serverTimestamp(),
       });
 
-      router.push(role === "host" ? "/host" : "/listings");
+      accountWasCreated = true;
+      setAccountCreated(true);
+      await sendEmailVerification(cred.user);
+      router.push("/account");
     } catch (e) {
-      console.error(e);
-      setMsg(e instanceof Error ? e.message : "Signup failed.");
+      console.error("[RVNB] account creation or verification email failed", e);
+      setMsg(accountWasCreated
+        ? "Your account was created, but we couldn't send the verification email. Continue to your account to try again."
+        : "We couldn't create your account with those details. Check the email and password, or sign in if you already have an account.");
     } finally {
       setSaving(false);
     }
@@ -116,6 +123,8 @@ export default function SignupPage() {
               <input
                 className={styles.input}
                 placeholder="you@example.com"
+                type="email"
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />
@@ -126,6 +135,8 @@ export default function SignupPage() {
               <input
                 className={styles.input}
                 type="password"
+                autoComplete="new-password"
+                minLength={6}
                 placeholder="Minimum 6 characters"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -166,6 +177,11 @@ export default function SignupPage() {
             </button>
 
             {msg && <div className={styles.msg}>{msg}</div>}
+            {accountCreated && (
+              <Link href="/account" className={styles.footerLink}>
+                Continue to account
+              </Link>
+            )}
 
             <div className={styles.footerRow}>
               <div className={styles.footerText}>

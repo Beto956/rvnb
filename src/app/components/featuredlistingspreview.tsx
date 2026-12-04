@@ -7,7 +7,7 @@ import { listingPhotos } from "@/lib/listing-photos";
 import { capacity, isAccommodation, listingType, listingTypeLabel, type ListingType } from "@/lib/listing-types";
 
 import { db } from "@/lib/firebase";
-import { collection, getDocs, limit, query } from "firebase/firestore";
+import { collection, getDocs, limit, query, where } from "firebase/firestore";
 
 type Listing = {
   listingType: ListingType | null;
@@ -215,6 +215,7 @@ export default function FeaturedListingsPreview({
       try {
         const listingsQuery = query(
           collection(db, "listings"),
+          where("publicPrivacyVersion", "==", 1),
           limit(safeLimit)
         );
 

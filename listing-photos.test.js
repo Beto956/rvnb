@@ -4,6 +4,23 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const ts = require("typescript");
 const vm = require("node:vm");
+const pricing = require("./functions/pricing-estimate");
+const locationPrivacy = (() => {
+  const compiled = ts.transpileModule(readFileSync("src/lib/location-privacy.ts", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(compiled, { exports });
+  return exports;
+})();
+const rvCompatibility = (() => {
+  const compiled = ts.transpileModule(readFileSync("src/lib/rv-compatibility.ts", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(compiled, { exports });
+  return exports;
+})();
 
 function load(file, dependencies = {}, globals = {}) {
   const compiled = ts.transpileModule(readFileSync(file, "utf8"), {
@@ -230,9 +247,12 @@ test("shared form saves details before photos, locks duplicate clicks and never 
     "./HostLocationPicker":()=>null,"./ListingPhotoEditor":()=>null,
     "./AccommodationFields":()=>null,
     "./stayFields.module.css":{},
-    "@/lib/firebase":{auth:{currentUser:null}},
+    "@/lib/firebase":{auth:{currentUser:{emailVerified:true}}},
     "@/lib/listing-types":load("src/lib/listing-types.ts"),
     "@/lib/stay-amenities":load("src/lib/stay-amenities.ts",{"./listing-types":load("src/lib/listing-types.ts")}),
+    "@/lib/pricing-estimate":pricing,
+    "@/lib/rv-compatibility":rvCompatibility,
+    "@/lib/location-privacy":locationPrivacy,
   });
   const props={initialValues:{...h.module.DEFAULT_LISTING_FORM_VALUES,title:"Test listing",city:"Austin",stateCode:"TX"},saving:false,status:"",submitLabel:"Save",savingLabel:"Saving",
     photoOwnerId:"owner",onComplete:()=>{completes++;},onSubmit:()=>new Promise(resolve=>{resolveDetails=resolve;})};

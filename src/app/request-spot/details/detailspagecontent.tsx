@@ -3,11 +3,19 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { doc, getDoc, runTransaction, serverTimestamp } from "firebase/firestore";
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  writeBatch,
+} from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
-import { normalizeSpotRequestStatus } from "@/lib/request-spot-contract";
+import { finalizeSpotRequest } from "@/lib/request-spot";
 import styles from "./page.module.css";
+
+type BestContactMethod = "Email" | "Phone" | "Text";
 
 type SpotRequestDoc = {
   createdAt?: unknown;
@@ -48,7 +56,7 @@ type SpotRequestDoc = {
   contactName?: string;
   contactEmail?: string;
   contactPhone?: string;
-  bestContactMethod?: string;
+  bestContactMethod?: BestContactMethod;
   openToNearby?: boolean;
   notifyMatches?: boolean;
   finalNotes?: string;
@@ -59,6 +67,10 @@ type SpotRequestDoc = {
 
   priorityPreferences?: string[];
 };
+
+function contactMethod(value: unknown): BestContactMethod {
+  return value === "Phone" || value === "Text" ? value : "Email";
+}
 
 const PRIORITY_OPTIONS = [
   "Safe Area",
@@ -72,6 +84,34 @@ const PRIORITY_OPTIONS = [
   "Quiet Stay",
   "Flexible Dates",
 ] as const;
+
+async function syncAdditionalRvProjection(requestId: string, requesterId: string) {
+  const sourceRef = collection(db, "spotRequests", requestId, "additionalRvs");
+  const publicRef = collection(db, "spotRequestPublic", requestId, "additionalRvs");
+  const [sourceProfiles, publicProfiles] = await Promise.all([getDocs(sourceRef), getDocs(publicRef)]);
+  const sourceIds = new Set(sourceProfiles.docs.map((profile) => profile.id));
+  const operations: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+  sourceProfiles.docs.forEach((profile) => {
+    const data = profile.data();
+    if (data.requesterId !== requesterId || data.requestId !== requestId
+      || !data.profile || typeof data.profile !== "object") {
+      throw new Error("An RV profile could not be validated. Reopen the draft and try again.");
+    }
+    operations.push((batch) => batch.set(doc(publicRef, profile.id), {
+      requestId,
+      requesterId,
+      profile: data.profile,
+    }));
+  });
+  publicProfiles.docs.forEach((profile) => {
+    if (!sourceIds.has(profile.id)) operations.push((batch) => batch.delete(profile.ref));
+  });
+  for (let start = 0; start < operations.length; start += 400) {
+    const batch = writeBatch(db);
+    operations.slice(start, start + 400).forEach((operation) => operation(batch));
+    await batch.commit();
+  }
+}
 
 function formatDate(value?: string) {
   if (!value) return "Not provided";
@@ -158,7 +198,7 @@ function OwnedDetailsPageContent({ requestId }: DetailsPageContentProps) {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [bestContactMethod, setBestContactMethod] = useState("Email");
+  const [bestContactMethod, setBestContactMethod] = useState<BestContactMethod>("Email");
   const [openToNearby, setOpenToNearby] = useState(false);
   const [notifyMatches, setNotifyMatches] = useState(false);
   const [finalNotes, setFinalNotes] = useState("");
@@ -280,7 +320,7 @@ function OwnedDetailsPageContent({ requestId }: DetailsPageContentProps) {
           setFullName(privateData.contactName || "");
           setEmail(privateData.contactEmail || "");
           setPhone(privateData.contactPhone || "");
-          setBestContactMethod(privateData.bestContactMethod || "Email");
+          setBestContactMethod(contactMethod(privateData.bestContactMethod));
           setOpenToNearby(Boolean(privateData.openToNearby));
           setNotifyMatches(Boolean(privateData.notifyMatches));
           setFinalNotes(privateData.finalNotes || "");
@@ -346,23 +386,25 @@ function OwnedDetailsPageContent({ requestId }: DetailsPageContentProps) {
       setSubmitMsgType("error");
       return;
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setSubmitMsg("Please enter a valid email address.");
+      setSubmitMsgType("error");
+      return;
+    }
 
     setSubmitSaving(true);
 
     try {
-      const requestRef = doc(db, "spotRequests", requestId);
-      const publicRef = doc(db, "spotRequestPublic", requestId);
-      const privateRef = doc(db, "spotRequestPrivate", requestId);
-      const finalFields = {
-        publicVersion: 2,
-        status: "open",
-        isFinalized: true,
-        finalizedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
+      const sourceSnapshot = await getDoc(doc(db, "spotRequests", requestId));
+      if (!sourceSnapshot.exists()
+        || sourceSnapshot.data().requesterId !== user.uid
+        || sourceSnapshot.data().status !== "draft"
+        || sourceSnapshot.data().isFinalized !== false) {
+        throw new Error("This request is no longer an editable draft.");
+      }
+      await syncAdditionalRvProjection(requestId, user.uid);
+
       const privateFields = {
-        requestId,
-        requesterId: user.uid,
         contactName: fullName.trim().slice(0, 120),
         contactEmail: email.trim().slice(0, 160),
         contactPhone: phone.trim().slice(0, 40),
@@ -371,97 +413,20 @@ function OwnedDetailsPageContent({ requestId }: DetailsPageContentProps) {
         notifyMatches,
         finalNotes: finalNotes.trim().slice(0, 1000),
         priorityPreferences,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       };
 
-      await runTransaction(db, async (transaction) => {
-        const snap = await transaction.get(requestRef);
-        const publicSnap = await transaction.get(publicRef);
-        const privateSnap = await transaction.get(privateRef);
-        if (!snap.exists()) {
-          throw new Error("We couldn't find that request.");
-        }
-
-        const current = snap.data() as SpotRequestDoc;
-        const storedRequesterId = current.requesterId?.trim();
-        if (!storedRequesterId) {
-          throw new Error(
-            "This request has no verified owner. Please start a new request."
-          );
-        }
-        if (storedRequesterId !== user.uid) {
-          throw new Error("You are not authorized to finalize this request.");
-        }
-        if (privateSnap.exists() && privateSnap.data().requesterId !== user.uid) {
-          throw new Error("This request's private details have a different owner.");
-        }
-
-        const status = normalizeSpotRequestStatus(current.status, current.isFinalized);
-        if (status === "closed") {
-          throw new Error("This request is closed and cannot be finalized.");
-        }
-        if (status === "open" && current.isFinalized === true) {
-          throw new Error("This request is already finalized.");
-        }
-        if (status !== "draft" && status !== "open") {
-          throw new Error("This request has an invalid status and cannot be finalized.");
-        }
-
-        const publicFields = Object.fromEntries(
-          Object.entries({
-            requestId,
-            requesterId: storedRequesterId,
-            publicVersion: 2,
-            status: "open",
-            isFinalized: true,
-            createdAt: current.createdAt,
-            updatedAt: serverTimestamp(),
-            finalizedAt: serverTimestamp(),
-            requestType: current.requestType,
-            locationText: current.locationText,
-            city: current.city,
-            state: current.state,
-            startDate: current.startDate,
-            endDate: current.endDate,
-            flexibleDates: current.flexibleDates,
-            employerName: current.employerName,
-            teamName: current.teamName,
-            teamLocation: current.teamLocation,
-            representativeRole: current.representativeRole,
-            workersCount: current.workersCount,
-            rigsCount: current.rigsCount,
-            spotsNeeded: current.spotsNeeded,
-            separateSpotsNeeded: current.separateSpotsNeeded,
-            singleCoordinator: current.singleCoordinator,
-            stayDurationType: current.stayDurationType,
-            primaryRv: current.primaryRv,
-            moreThanOneRv: current.moreThanOneRv,
-            additionalRvs: current.additionalRvs,
-            hookupsNeeded: current.hookupsNeeded,
-            budgetMax: current.budgetMax,
-            budgetPeriod: current.budgetPeriod,
-            rvDetails: current.rvDetails,
-            note: current.note,
-          }).filter(([, value]) => value !== undefined)
-        );
-
-        transaction.update(requestRef, finalFields);
-        if (publicSnap.exists()) {
-          transaction.update(publicRef, publicFields);
-        } else {
-          transaction.set(publicRef, publicFields);
-        }
-        transaction.set(privateRef, privateFields, { merge: false });
-      });
+      await finalizeSpotRequest(requestId, privateFields);
 
       setRequestData((prev) =>
         prev
           ? {
               ...prev,
               ...privateFields,
-              ...finalFields,
+              publicVersion: 2,
+              status: "open",
               isFinalized: true,
+              finalizedAt: new Date(),
+              updatedAt: new Date(),
             }
           : prev
       );
@@ -836,7 +801,7 @@ function OwnedDetailsPageContent({ requestId }: DetailsPageContentProps) {
                   <select
                     className={styles.input}
                     value={bestContactMethod}
-                    onChange={(e) => setBestContactMethod(e.target.value)}
+                    onChange={(e) => setBestContactMethod(contactMethod(e.target.value))}
                   >
                     <option>Email</option>
                     <option>Phone</option>

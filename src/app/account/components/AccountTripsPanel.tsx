@@ -5,17 +5,22 @@ import Link from "next/link";
 import styles from "../account.module.css";
 import type { TripClassification } from "../accountUtils";
 import { listingTypeLabel, type ListingType } from "@/lib/listing-types";
+import BookingAccessInstructions from "./BookingAccessInstructions";
 
 export type AccountTrip = {
   listingType?: ListingType | null;
   guestCount?: number | null;
   id: string;
+  bookingStatus: string;
   listingId: string;
   listingTitle: string;
   destination: string;
   checkInLabel: string;
   checkOutLabel: string;
   nights: number;
+  estimatedTotalCents: number | null;
+  estimateStatus: string | null;
+  refundableDepositCents: number | null;
   classification: TripClassification;
   reviewed: boolean;
 };
@@ -24,6 +29,9 @@ type Props = {
   loading: boolean;
   error: string;
   trips: AccountTrip[];
+  cancellingId: string;
+  actionMessage: string;
+  onCancel: (bookingId: string) => void;
 };
 
 const TABS: { key: TripClassification | "cancelledOrDeclined"; label: string }[] = [
@@ -49,7 +57,7 @@ function badgeLabel(classification: TripClassification): string {
   return "Unavailable";
 }
 
-export default function AccountTripsPanel({ loading, error, trips }: Props) {
+export default function AccountTripsPanel({ loading, error, trips, cancellingId, actionMessage, onCancel }: Props) {
   const [activeTab, setActiveTab] = useState<(typeof TABS)[number]["key"]>("upcoming");
 
   const filtered = useMemo(() => {
@@ -151,11 +159,42 @@ export default function AccountTripsPanel({ loading, error, trips }: Props) {
                       {trip.checkInLabel} → {trip.checkOutLabel}
                       {trip.nights > 0 ? ` · ${trip.nights} night${trip.nights === 1 ? "" : "s"}` : ""}
                     </p>
+                    <BookingAccessInstructions bookingId={trip.id} status={trip.bookingStatus} />
+                    <p className={styles.itemText}>
+                      {trip.estimatedTotalCents === null
+                        ? "Complete pricing estimate requires host confirmation."
+                        : `Known charges estimate: $${(trip.estimatedTotalCents / 100).toFixed(2)} (not a final quote).`}
+                    </p>
+                    {trip.refundableDepositCents !== null && trip.refundableDepositCents > 0 && (
+                      <p className={styles.itemText}>
+                        Refundable deposit, separate from the estimate: ${(trip.refundableDepositCents / 100).toFixed(2)}.
+                      </p>
+                    )}
+                    {trip.estimateStatus !== null && trip.estimateStatus !== "fixed_estimate" && (
+                      <p className={styles.itemText}>
+                        {trip.estimateStatus === "variable_charges_excluded"
+                          ? "Variable charges are not included; confirm them with the host."
+                          : "Pricing requires host confirmation before approval."}
+                      </p>
+                    )}
 
                     <div className={styles.itemActions}>
                       <Link href={`/listings/${trip.listingId}`} className={styles.itemActionBtn}>
                         View listing
                       </Link>
+                      <Link href={`/account/messages?bookingId=${encodeURIComponent(trip.id)}`} className={styles.itemActionBtn}>
+                        Message host
+                      </Link>
+                      {(trip.classification === "pending" || trip.classification === "upcoming") && (
+                        <button
+                          type="button"
+                          className={styles.itemActionBtn}
+                          onClick={() => onCancel(trip.id)}
+                          disabled={cancellingId === trip.id}
+                        >
+                          {cancellingId === trip.id ? "Cancelling…" : "Cancel"}
+                        </button>
+                      )}
                     </div>
 
                     {trip.classification === "completed" && (
@@ -176,6 +215,7 @@ export default function AccountTripsPanel({ loading, error, trips }: Props) {
           )}
         </>
       )}
+      {actionMessage && <p role="status" aria-live="polite">{actionMessage}</p>}
     </section>
   );
 }

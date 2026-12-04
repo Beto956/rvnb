@@ -24,7 +24,11 @@ export default function UniqueStays() {
     let active = true;
     async function load() {
       try {
-        const snap = await getDocsFromServer(query(collection(db, "listings"), where("listingType", "in", ["host_rv", "mobile_home", "cabin"])));
+        const snap = await getDocsFromServer(query(
+          collection(db, "listings"),
+          where("publicPrivacyVersion", "==", 1),
+          where("listingType", "in", ["host_rv", "mobile_home", "cabin"]),
+        ));
         if (active) setResult({ attempt, stays: snap.docs.map(doc => normalizeUniqueStay(doc.id, doc.data())).filter((stay): stay is UniqueStay => stay !== null) });
       } catch (error) {
         console.error("[RVNB] Unique Stays load failed", error);

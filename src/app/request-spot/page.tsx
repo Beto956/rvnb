@@ -3,9 +3,16 @@
 import Link from "next/link";
 import React, { CSSProperties, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { addDoc, collection, doc, getDoc, runTransaction, serverTimestamp } from "firebase/firestore";
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  writeBatch,
+} from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
+import { saveSpotRequestDraft } from "@/lib/request-spot";
 import styles from "./page.module.css";
 
 type RequestType = "Personal Travel" | "Work Stay" | "Employer / Team Housing";
@@ -415,15 +422,22 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
         setLaundryNeed(choice(primary.laundryNeed, laundryOptions, "Any"));
         setPetsTraveling(primary.petsTraveling === true);
         setMoreThanOneRv(data.moreThanOneRv === true);
-        setAdditionalRvs(Array.isArray(data.additionalRvs) ? data.additionalRvs.map((rv: Record<string, unknown>, index: number) => ({
-          id: `loaded-rv-${index}`,
+        const profiles = await getDocs(collection(db, "spotRequests", requestId, "additionalRvs"));
+        const storedProfiles = profiles.docs.length
+          ? profiles.docs.map((profile) => ({ id: profile.id, ...(profile.data().profile as Record<string, unknown>) }))
+          : Array.isArray(data.additionalRvs) ? data.additionalRvs.map((rv: Record<string, unknown>, index: number) => ({
+            ...rv,
+            id: `loaded-rv-${index}`,
+          })) : [];
+        setAdditionalRvs(storedProfiles.map((rv: Record<string, unknown>, index: number) => ({
+          id: typeof rv.id === "string" ? rv.id : `loaded-rv-${index}`,
           rigType: choice(rv.rigType, rigTypeOptions, "Travel Trailer"),
           rigLength: text(rv.rigLength),
           hookupsPreference: choice(rv.hookupsPreference, hookupsOptions, "Any"),
           pullThroughPreference: choice(rv.pullThroughPreference, pullThroughOptions, "Any"),
           laundryNeed: choice(rv.laundryNeed, laundryOptions, "Any"),
           petsTraveling: rv.petsTraveling === true,
-        })) : []);
+        })));
         setBudgetAmount(count(data.budgetMax));
         setBudgetPeriod(choice(data.budgetPeriod, budgetPeriodOptions, "Month"));
         setNotes(text(data.note));
@@ -491,6 +505,26 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
     const cleanRepresentativeRole = representativeRole.trim().slice(0, 80);
     const cleanBudget = Math.max(0, Number(budgetAmount) || 0);
     const cleanNotes = notes.trim().slice(0, 500);
+    const requestedCounts = [workersCount, rigsCount, spotsNeeded];
+    const countsAreValid = requestedCounts.every((value) =>
+      value.trim() === "" || (/^\d+$/.test(value.trim()) && Number(value) <= 10000)
+    );
+    const datesAreValid = [arrivalDate, departureDate].every((value) => {
+      if (!value) return true;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const parsed = new Date(`${value}T00:00:00Z`);
+      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+    });
+
+    if (!countsAreValid) {
+      setRequestMsg("⚠️ Worker, RV, and space counts must be whole numbers from 0 to 10,000.");
+      return;
+    }
+
+    if (!datesAreValid) {
+      setRequestMsg("⚠️ Please enter valid arrival and departure dates.");
+      return;
+    }
 
     if (!cleanLocation) {
       setRequestMsg("⚠️ Please add a city or location.");
@@ -570,7 +604,6 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
         publicVersion: 2,
         status: "draft",
         isFinalized: false,
-        updatedAt: serverTimestamp(),
 
         requestType,
 
@@ -594,15 +627,6 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
 
         primaryRv,
         moreThanOneRv,
-        additionalRvs: filteredAdditionalRvs.map((rv) => ({
-          rigType: rv.rigType,
-          rigLength: rv.rigLength,
-          hookupsPreference: rv.hookupsPreference,
-          pullThroughPreference: rv.pullThroughPreference,
-          laundryNeed: rv.laundryNeed,
-          petsTraveling: rv.petsTraveling,
-        })),
-
         hookupsNeeded: toLegacyHookups(hookupsPreference),
         budgetMax: cleanBudget,
         budgetPeriod,
@@ -612,21 +636,11 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
 
       };
       let id = savedRequestId.current;
-      if (id) {
-        const requestRef = doc(db, "spotRequests", id);
-        await runTransaction(db, async (transaction) => {
-          const snapshot = await transaction.get(requestRef);
-          if (!snapshot.exists()) throw new Error("This draft could not be found.");
-          const current = snapshot.data();
-          if (current.requesterId !== user.uid) throw new Error("You are not authorized to edit this draft.");
-          if (current.status !== "draft" || current.isFinalized !== false) throw new Error("This request is no longer an editable draft.");
-          transaction.update(requestRef, draftFields);
-        });
-      } else {
-        const created = await addDoc(collection(db, "spotRequests"), { ...draftFields, createdAt: serverTimestamp() });
-        id = created.id;
-        savedRequestId.current = id;
-      }
+      if (!id) id = doc(collection(db, "spotRequests")).id;
+      await saveSpotRequestDraft(id, draftFields);
+      savedRequestId.current = id;
+
+      await saveAdditionalRvProfiles(id, user.uid, filteredAdditionalRvs);
 
       setRequestMsg("✅ Request submitted successfully.");
       router.push(`/request-spot/details?requestId=${encodeURIComponent(id)}`);
@@ -669,6 +683,40 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
       setRequestMsg(error instanceof Error ? error.message : "Could not save request. Please try again.");
     } finally {
       setRequestSaving(false);
+    }
+
+    async function saveAdditionalRvProfiles(requestId: string, requesterId: string, profiles: AdditionalRv[]) {
+      const profilesRef = collection(db, "spotRequests", requestId, "additionalRvs");
+      const existing = await getDocs(profilesRef);
+      const desiredIds = new Set(profiles.map((profile) => profile.id));
+      const operations: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      existing.docs.forEach((snapshot) => {
+        if (!desiredIds.has(snapshot.id)) {
+          operations.push((batch) => batch.delete(snapshot.ref));
+        }
+      });
+      profiles.forEach((profile) => {
+        if (!/^[A-Za-z0-9_-]{1,100}$/.test(profile.id)) {
+          throw new Error("An RV profile has an invalid identifier. Please remove it and add it again.");
+        }
+        operations.push((batch) => batch.set(doc(profilesRef, profile.id), {
+          requestId,
+          requesterId,
+          profile: {
+            rigType: profile.rigType,
+            rigLength: profile.rigLength,
+            hookupsPreference: profile.hookupsPreference,
+            pullThroughPreference: profile.pullThroughPreference,
+            laundryNeed: profile.laundryNeed,
+            petsTraveling: profile.petsTraveling,
+          },
+        }));
+      });
+      for (let start = 0; start < operations.length; start += 400) {
+        const batch = writeBatch(db);
+        operations.slice(start, start + 400).forEach((operation) => operation(batch));
+        await batch.commit();
+      }
     }
   }
 

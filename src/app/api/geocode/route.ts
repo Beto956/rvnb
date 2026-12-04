@@ -76,6 +76,12 @@ function cleanField(value: unknown, maxLength: number): string {
 }
 
 export async function POST(req: Request) {
+  if (process.env.NEXT_PUBLIC_USE_FIREBASE_EMULATORS === "true") {
+    return NextResponse.json(
+      { error: "External geocoding is disabled in the synthetic demo." },
+      { status: 503 }
+    );
+  }
   try {
     const key = process.env.GOOGLE_GEOCODING_API_KEY;
     if (!key) {

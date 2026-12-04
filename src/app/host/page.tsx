@@ -13,7 +13,7 @@ import {
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import { normalizeBookingStatus } from "@/lib/booking-status";
-import { approveBooking, declineBooking } from "@/lib/booking-approval";
+import { approveBooking, cancelBooking, declineBooking } from "@/lib/booking-approval";
 
 import HostGuard from "../components/HostGuard";
 import HostDashboardHeader from "../components/HostDashboardHeader";
@@ -76,6 +76,10 @@ type BookingDoc = {
   bookingType?: BookingType;
   nights?: number;
   estimatedTotal?: number | null;
+  estimatedTotalCents?: number | null;
+  estimateStatus?: string;
+  pricingBreakdown?: { refundableDeposit?: number | null };
+  pricingBreakdownCents?: { refundableDeposit?: number | null };
   note?: string;
   status?: string;
   name?: string;
@@ -93,6 +97,9 @@ type BookingRow = {
   checkOut: string;
   nights: number;
   estimatedTotal: number | null;
+  estimatedTotalCents?: number | null;
+  estimateStatus?: string | null;
+  refundableDepositCents: number | null;
   note: string;
   status: "pending" | "approved" | "declined" | "cancelled" | "other";
 };
@@ -123,6 +130,16 @@ function safeDateLabel(yyyyMmDd: string) {
   if (parts.length !== 3) return yyyyMmDd;
   const [y, m, d] = parts;
   return `${m}/${d}/${y}`;
+}
+
+function validCents(value: unknown): number | null {
+  return Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : null;
+}
+
+function legacyAmountCents(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  const cents = Math.round(value * 100);
+  return Number.isSafeInteger(cents) && Math.abs(value * 100 - cents) < 0.000001 ? cents : null;
 }
 
 export default function HostPage() {
@@ -202,6 +219,11 @@ export default function HostPage() {
         checkOut: (b.checkOut ?? "").toString(),
         nights: typeof b.nights === "number" ? b.nights : 0,
         estimatedTotal: typeof b.estimatedTotal === "number" && Number.isFinite(b.estimatedTotal) ? b.estimatedTotal : null,
+        estimatedTotalCents: Object.prototype.hasOwnProperty.call(b, "estimatedTotalCents")
+          ? validCents(b.estimatedTotalCents) : legacyAmountCents(b.estimatedTotal),
+        estimateStatus: typeof b.estimateStatus === "string" ? b.estimateStatus : null,
+        refundableDepositCents: validCents(b.pricingBreakdownCents?.refundableDeposit)
+          ?? legacyAmountCents(b.pricingBreakdown?.refundableDeposit),
         note: (b.note ?? "").toString(),
         status,
       };
@@ -342,10 +364,31 @@ export default function HostPage() {
         setBookingStatus(`❌ ${result.message}`);
         return;
       }
-
       setBookings((prev) =>
         prev.map((b) => (b.id === bookingId ? { ...b, status: nextStatus } : b))
       );
+    } finally {
+      setUpdatingBookingId("");
+    }
+  }
+
+  async function cancelHostedBooking(bookingId: string) {
+    if (!window.confirm("Cancel this approved stay? The booking record remains in history. No payment or refund will be processed.")) return;
+    setBookingStatus("");
+    setUpdatingBookingId(bookingId);
+    try {
+      const result = await cancelBooking(bookingId);
+      if (!result.ok) {
+        setBookingStatus(`❌ ${result.message}`);
+        return;
+      }
+      setBookings((previous) =>
+        previous.map((booking) => (booking.id === bookingId ? { ...booking, status: "cancelled" } : booking))
+      );
+      setBookingStatus("Booking cancelled. No payment or refund was processed.");
+    } catch (error) {
+      console.error("[RVNB] host cancellation action failed", error);
+      setBookingStatus("❌ The cancellation could not be completed. Refresh and try again.");
     } finally {
       setUpdatingBookingId("");
     }
@@ -371,6 +414,8 @@ export default function HostPage() {
         checkOut: b.checkOut,
         nights: b.nights,
         estimatedTotal: b.estimatedTotal,
+        estimatedTotalCents: b.estimatedTotalCents,
+        estimateStatus: b.estimateStatus,
         status: b.status,
         guestLabel: b.guestLabel,
       })),
@@ -411,6 +456,9 @@ export default function HostPage() {
       checkOutLabel: safeDateLabel(b.checkOut),
       nights: b.nights,
       estimatedTotal: b.estimatedTotal,
+      estimatedTotalCents: b.estimatedTotalCents,
+      estimateStatus: b.estimateStatus,
+      refundableDepositCents: b.refundableDepositCents,
       status: b.status,
       note: b.note,
     }));
@@ -505,6 +553,7 @@ export default function HostPage() {
                   updatingId={updatingBookingId}
                   onApprove={(id) => setBookingStatusValue(id, "approved")}
                   onDecline={(id) => setBookingStatusValue(id, "declined")}
+                  onCancel={cancelHostedBooking}
                 />
                 {bookingStatus && <div className={styles.errorBox}>{bookingStatus}</div>}
               </div>
