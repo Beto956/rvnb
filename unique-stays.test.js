@@ -287,6 +287,31 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
     guest=env.authenticatedContext("guest",{email_verified:true}).firestore(),
     anon=env.unauthenticatedContext().firestore();
   const ref=(db,id)=>fs.doc(db,"listings",id);
+  const typedListing=(type,overrides={})=>{
+    const data=listing(type,overrides);
+    if(types.isAccommodation(type))return data;
+    const space={...data};
+    delete space.accommodation;
+    delete space.stayAmenities;
+    return {
+      ...space,
+      nearbyAttractions:"",
+      maxLengthFt:35,
+      hookups:"Full",
+      rvCompatibility:{...plain(rvCompatibility.EMPTY_RV_COMPATIBILITY),accessInstructions:""},
+      power:"None",water:"None",sewer:"None",laundry:"None",
+      wifi:false,petsAllowed:false,firePit:false,picnicTable:false,pullThrough:false,
+      trashPickup:false,securityCameras:false,gym:false,bathrooms:false,showers:false,
+    };
+  };
+  const createTyped=(db,id,data)=>{
+    const batch=fs.writeBatch(db);
+    batch.set(ref(db,id),data);
+    batch.set(fs.doc(db,"listingPrivate",id),{
+      hostId:data.hostId,accessInstructions:"",updatedAt:fs.serverTimestamp(),
+    });
+    return batch.commit();
+  };
   const inquiry=(type,overrides={})=>({
     listingId:type,hostId:"host",guestId:"guest",listingType:type,
     bookingType:types.inquiryBookingType(type),guestCount:4,checkIn:"2099-01-01",checkOut:"2099-01-03",
@@ -297,14 +322,14 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
     await env.clearFirestore();
     await t.test("owner creates/edits each type, public query works, others cannot mutate",async()=>{
       for(const type of Object.keys(types.LISTING_TYPES)) {
-        await assertSucceeds(fs.setDoc(ref(host,type),listing(type)));
+        await assertSucceeds(createTyped(host,type,typedListing(type)));
         await assertSucceeds(fs.updateDoc(ref(host,type),{title:"Updated local fixture"}));
         await assertFails(fs.updateDoc(ref(other,type),{title:"stolen"}));
         await assertFails(fs.updateDoc(ref(anon,type),{title:"anonymous"}));
         await assertFails(fs.updateDoc(ref(host,type),{hostId:"other"}));
       }
-      await assertFails(fs.setDoc(ref(anon,"anon"),listing()));
-      await assertFails(fs.setDoc(ref(other,"spoof"),listing()));
+      await assertFails(createTyped(anon,"anon",typedListing("cabin")));
+      await assertFails(createTyped(other,"spoof",typedListing("cabin")));
       const found=await assertSucceeds(fs.getDocs(fs.query(
         fs.collection(anon,"listings"),
         fs.where("publicPrivacyVersion","==",1),
@@ -318,13 +343,19 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
         {accommodation:accommodation({bathrooms:.3})},{accommodation:accommodation({bedrooms:-1})},
         {accommodation:accommodation({checkInFrom:"25:00"})},{stayAmenities:{wifi:true}},{stayAmenities:{verified:true}},
         {price:-1},{price:Infinity},{price:"90"},{pricingType:"Yearly"}];
-      for(const [i,patch] of bad.entries())await assertFails(fs.setDoc(ref(host,`bad-${i}`),listing("cabin",patch)));
-      await assertSucceeds(fs.setDoc(ref(host,"boundary"),listing("cabin",{accommodation:accommodation({maxGuests:30,bathrooms:.5})})));
-      await assertFails(fs.setDoc(ref(host,"bad-rv"),listing("host_rv",{accommodation:accommodation({rvLengthFt:null})})));
+      for(const [i,patch] of bad.entries())await assertFails(createTyped(host,`bad-${i}`,typedListing("cabin",patch)));
+      await assertSucceeds(createTyped(host,"boundary",typedListing("cabin",{accommodation:accommodation({maxGuests:30,bathrooms:.5})})));
+      await assertFails(createTyped(host,"bad-rv",typedListing("host_rv",{accommodation:accommodation({rvLengthFt:null})})));
     });
     await t.test("type switching retains dormant fields, photos, prices and unknown legacy data",async()=>{
-      await assertSucceeds(fs.setDoc(ref(host,"switch"),listing("rv_space",{maxLengthFt:35,hookups:"Full",imageUrl:"https://example.test/photo.webp",oldCustom:"untouched"})));
-      await assertSucceeds(fs.updateDoc(ref(host,"switch"),{listingType:"cabin"}));
+      await assertSucceeds(createTyped(host,"switch",typedListing("cabin")));
+      await assertSucceeds(fs.updateDoc(ref(host,"switch"),{
+        maxLengthFt:35,imageUrl:"https://example.test/photo.webp",
+      }));
+      await env.withSecurityRulesDisabled(async context=>{
+        await fs.updateDoc(ref(context.firestore(),"switch"),{oldCustom:"untouched"});
+      });
+      await assertSucceeds(fs.updateDoc(ref(host,"switch"),{listingType:"rv_space"}));
       let saved=(await fs.getDoc(ref(host,"switch"))).data();
       assert.equal(saved.maxLengthFt,35);assert.equal(saved.price,90);assert.equal(saved.oldCustom,"untouched");
       await assertSucceeds(fs.updateDoc(ref(host,"switch"),{listingType:"host_rv"}));

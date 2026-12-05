@@ -4,7 +4,7 @@ const { randomUUID } = require("node:crypto");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { initializeTestEnvironment, assertSucceeds, assertFails } = require("@firebase/rules-unit-testing");
-const { doc, setDoc, updateDoc } = require("firebase/firestore");
+const { doc, serverTimestamp, setDoc, updateDoc, writeBatch } = require("firebase/firestore");
 const { ref, uploadBytes, deleteObject, getBytes, listAll } = require("firebase/storage");
 
 const projectId = "demo-rvnb-listing-photos";
@@ -89,7 +89,8 @@ test("typed accommodation reuses owner photo uploads and reference-safe cleanup"
   const listingId = "typed-listing";
   path = `listingPhotos/owner/${listingId}/${file}`;
   const listingRef = doc(ownerDb, `listings/${listingId}`);
-  await assertSucceeds(setDoc(listingRef, {
+  const batch = writeBatch(ownerDb);
+  batch.set(listingRef, {
     hostId: "owner", publicPrivacyVersion: 1, listingType: "cabin", title: "Demo cabin", city: "Austin", state: "TX",
     description: "Local emulator fixture only", price: 90, pricingType: "Night", stayAmenities: { wifi: "shared" },
     accommodation: {
@@ -98,7 +99,13 @@ test("typed accommodation reuses owner photo uploads and reference-safe cleanup"
       checkInFrom: "", checkInTo: "", checkOutBy: "", houseRules: "", rvType: "", rvLengthFt: null,
       utilityNotes: "", accessNotes: "",
     },
-  }));
+  });
+  batch.set(doc(ownerDb, `listingPrivate/${listingId}`), {
+    hostId: "owner",
+    accessInstructions: "",
+    updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(batch.commit());
   await assertSucceeds(upload("owner"));
   await assertFails(upload("other"));
   await assertSucceeds(updateDoc(listingRef, { photos: ["https://example.test/demo.webp"], photoPaths: [path] }));

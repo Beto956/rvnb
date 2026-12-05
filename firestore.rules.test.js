@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const ts = require("typescript");
 const {
   assertFails,
   assertSucceeds,
@@ -319,6 +323,56 @@ function publicRequest(requestId = "request-1", overrides = {}) {
 function sourceRequestFromPublic(data) {
   const { requestId, ...source } = data;
   return source;
+}
+
+function loadTypeScriptModule(relativePath, dependencies = {}) {
+  const filename = path.join(__dirname, relativePath);
+  const source = fs.readFileSync(filename, "utf8");
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const loaded = { exports: {} };
+  const localRequire = (name) => Object.hasOwn(dependencies, name) ? dependencies[name] : require(name);
+  vm.runInNewContext(compiled, {
+    exports: loaded.exports,
+    module: loaded,
+    require: localRequire,
+  }, { filename });
+  return loaded.exports;
+}
+
+function applicationListingForm() {
+  const listingTypes = loadTypeScriptModule("src/lib/listing-types.ts");
+  const stayAmenities = loadTypeScriptModule("src/lib/stay-amenities.ts", {
+    "./listing-types": listingTypes,
+  });
+  const rvCompatibility = loadTypeScriptModule("src/lib/rv-compatibility.ts");
+  const locationPrivacy = loadTypeScriptModule("src/lib/location-privacy.ts");
+  const listingLocationFields = loadTypeScriptModule("src/lib/listing-location-fields.ts", {
+    "./location-privacy": locationPrivacy,
+  });
+  const pricing = require("./functions/pricing-estimate");
+
+  return loadTypeScriptModule("src/app/components/HostListingForm.tsx", {
+    "react": require("react"),
+    "react/jsx-runtime": require("react/jsx-runtime"),
+    "./ListingPhotoEditor": () => null,
+    "./HostLocationPicker": () => null,
+    "./AccommodationFields": () => null,
+    "./stayFields.module.css": {},
+    "@/lib/firebase": { auth: { currentUser: null } },
+    "@/lib/listing-types": listingTypes,
+    "@/lib/stay-amenities": stayAmenities,
+    "@/lib/pricing-estimate": pricing,
+    "@/lib/rv-compatibility": rvCompatibility,
+    "@/lib/location-privacy": locationPrivacy,
+    "@/lib/listing-location-fields": listingLocationFields,
+  });
 }
 
 async function declineBookingInTransaction(db, bookingId) {
@@ -1079,6 +1133,17 @@ test("hosts can create only their own listings and cannot edit another host list
 });
 
 test("typed listings accept bounded itemized pricing and reject malformed pricing", async () => {
+  const hostDb = dbAsHost();
+  const createTyped = async (id, data) => {
+    const batch = writeBatch(hostDb);
+    batch.set(doc(hostDb, `listings/${id}`), data);
+    batch.set(doc(hostDb, `listingPrivate/${id}`), {
+      hostId: users.host.uid,
+      accessInstructions: "",
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  };
   const typed = {
     hostId: users.host.uid,
     publicPrivacyVersion: 1,
@@ -1114,46 +1179,46 @@ test("typed listings accept bounded itemized pricing and reject malformed pricin
       restrictions: "No oversized commercial vehicles.",
     },
   };
-  await assertSucceeds(setDoc(doc(dbAsHost(), "listings/typed-priced"), typed));
-  await assertSucceeds(updateDoc(doc(dbAsHost(), "listings/typed-priced"), { price: 95 }));
-  await assertSucceeds(updateDoc(doc(dbAsHost(), "listings/typed-priced"), { listingType: "land_space" }));
-  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), { listingType: "unsupported" }));
-  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), { price: 95.005 }));
-  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+  await assertSucceeds(createTyped("typed-priced", typed));
+  await assertSucceeds(updateDoc(doc(hostDb, "listings/typed-priced"), { price: 95 }));
+  await assertSucceeds(updateDoc(doc(hostDb, "listings/typed-priced"), { listingType: "land_space" }));
+  await assertFails(updateDoc(doc(hostDb, "listings/typed-priced"), { listingType: "unsupported" }));
+  await assertFails(updateDoc(doc(hostDb, "listings/typed-priced"), { price: 95.005 }));
+  await assertFails(updateDoc(doc(hostDb, "listings/typed-priced"), {
     pricing: { ...typed.pricing, mandatoryFeeLabel: "" },
   }));
-  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+  await assertFails(updateDoc(doc(hostDb, "listings/typed-priced"), {
     pricing: { ...typed.pricing, cleaningFee: 35.005 },
   }));
-  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+  await assertFails(updateDoc(doc(hostDb, "listings/typed-priced"), {
     rvCompatibility: { ...typed.rvCompatibility, maxHeightFt: 31 },
   }));
-  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+  await assertFails(updateDoc(doc(hostDb, "listings/typed-priced"), {
     rvCompatibility: { ...typed.rvCompatibility, turningLimitations: "x".repeat(501) },
   }));
-  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+  await assertFails(updateDoc(doc(hostDb, "listings/typed-priced"), {
     rvCompatibility: { ...typed.rvCompatibility, stepFreeEntrance: "maybe" },
   }));
-  await assertFails(updateDoc(doc(dbAsHost(), "listings/typed-priced"), {
+  await assertFails(updateDoc(doc(hostDb, "listings/typed-priced"), {
     rvCompatibility: { ...typed.rvCompatibility, accessInstructions: "Use gate code 1234." },
   }));
-  await assertFails(setDoc(doc(dbAsHost(), "listings/typed-priced-extra"), {
+  await assertFails(createTyped("typed-priced-extra", {
     ...typed,
     pricing: { ...typed.pricing, hiddenCharge: 1 },
   }));
-  await assertFails(setDoc(doc(dbAsHost(), "listings/typed-priced-invalid"), {
+  await assertFails(createTyped("typed-priced-invalid", {
     ...typed,
     pricing: { ...typed.pricing, mandatoryFeeLabel: "" },
   }));
-  await assertFails(setDoc(doc(dbAsHost(), "listings/typed-priced-sub-cent"), {
+  await assertFails(createTyped("typed-priced-sub-cent", {
     ...typed,
     price: 90.005,
   }));
-  await assertFails(setDoc(doc(dbAsHost(), "listings/typed-compatibility-invalid"), {
+  await assertFails(createTyped("typed-compatibility-invalid", {
     ...typed,
     rvCompatibility: { ...typed.rvCompatibility, maxHeightFt: 31 },
   }));
-  await assertFails(setDoc(doc(dbAsHost(), "listings/typed-compatibility-extra"), {
+  await assertFails(createTyped("typed-compatibility-extra", {
     ...typed,
     rvCompatibility: { ...typed.rvCompatibility, unvalidated: true },
   }));
@@ -1169,6 +1234,301 @@ test("typed listings accept bounded itemized pricing and reject malformed pricin
     ...listing("legacy-priced-invalid", users.host.uid),
     pricing: { ...typed.pricing, extra: true },
   }));
+});
+
+test("MD-01 application-generated payloads create for every listing type with and without location", async () => {
+  const form = applicationListingForm();
+  const { DEFAULT_LISTING_FORM_VALUES, buildListingFields } = form;
+  const listingTypes = loadTypeScriptModule("src/lib/listing-types.ts");
+  const stayAmenities = loadTypeScriptModule("src/lib/stay-amenities.ts", {
+    "./listing-types": listingTypes,
+  });
+  const locationPrivacy = loadTypeScriptModule("src/lib/location-privacy.ts");
+  const listingLocationFields = loadTypeScriptModule("src/lib/listing-location-fields.ts", {
+    "./location-privacy": locationPrivacy,
+  });
+  const { EMPTY_ACCOMMODATION, LISTING_TYPES, isAccommodation } = listingTypes;
+  const { EMPTY_RV_COMPATIBILITY, RV_TYPES } = loadTypeScriptModule("src/lib/rv-compatibility.ts");
+  const failures = [];
+  let paddingSample = null;
+
+  for (const type of Object.keys(LISTING_TYPES)) {
+    const minimumAccommodation = {
+      ...EMPTY_ACCOMMODATION,
+      maxGuests: 1,
+      bedrooms: 0,
+      sleepingAreas: 1,
+      beds: { ...EMPTY_ACCOMMODATION.beds, single: 1 },
+      rvType: type === "host_rv" ? "Host-provided motorhome" : "",
+      rvLengthFt: type === "host_rv" ? 1 : null,
+    };
+    const minimumValues = {
+      ...DEFAULT_LISTING_FORM_VALUES,
+      listingType: type,
+      title: `Minimum ${type} listing`,
+      city: "Austin",
+      stateCode: "TX",
+      description: isAccommodation(type) ? "Synthetic accommodation." : "",
+      ...(isAccommodation(type) ? {
+        accommodation: minimumAccommodation,
+        stayAmenities: {},
+      } : {}),
+    };
+    const accommodation = {
+      ...EMPTY_ACCOMMODATION,
+      maxGuests: 30,
+      bedrooms: 20,
+      sleepingAreas: 20,
+      beds: Object.fromEntries(listingTypes.BED_TYPES.map((bed) => [bed, 30])),
+      bathrooms: 20,
+      checkInFrom: "00:00",
+      checkInTo: "23:59",
+      checkOutBy: "23:59",
+      houseRules: "x".repeat(2000),
+      rvType: type === "host_rv" ? "Host-provided motorhome" : "",
+      rvLengthFt: type === "host_rv" ? 100 : null,
+      utilityNotes: "x".repeat(1000),
+      accessNotes: "x".repeat(500),
+    };
+    const values = {
+      ...DEFAULT_LISTING_FORM_VALUES,
+      listingType: type,
+      title: `Complete ${type} listing`,
+      city: "Austin",
+      stateCode: "TX",
+      description: isAccommodation(type) ? "A complete synthetic accommodation listing." : "A complete synthetic listing.",
+      pricing: {
+        ...DEFAULT_LISTING_FORM_VALUES.pricing,
+        electricityMode: "capped",
+        includedElectricityKwh: 10000,
+        electricityRatePerKwh: 1.25,
+        refundableDeposit: 100000,
+        cleaningFee: 100000,
+        mandatoryFee: 100000,
+        mandatoryFeeLabel: "Site preparation",
+        petFee: 100000,
+        additionalVehicleFee: 100000,
+      },
+      rvCompatibility: {
+        ...EMPTY_RV_COMPATIBILITY,
+        rvTypesAllowed: [...RV_TYPES],
+        maxHeightFt: 30,
+        maxWidthFt: 15,
+        entranceClearanceFt: 30,
+        roadSurface: "mixed",
+        siteAccess: "both",
+        stepFreeEntrance: "available",
+        additionalParkingSpaces: 50,
+        turningLimitations: "x".repeat(500),
+        restrictions: "x".repeat(500),
+      },
+      privateAccessInstructions: "Private synthetic arrival instructions.",
+      ...(isAccommodation(type) ? {
+        accommodation,
+        stayAmenities: Object.fromEntries(
+          stayAmenities.relevantAmenities(type).map(([key]) => [key, "available"]),
+        ),
+      } : {}),
+    };
+    const completeLocation = {
+      ok: true,
+      lat: 30.2672,
+      lng: -97.7431,
+      geocodeAddress: "MANUAL_PIN",
+      placeId: "",
+    };
+
+    for (const [size, payloadValues] of [["minimum", minimumValues], ["complete", values]]) {
+      const publicFields = JSON.parse(JSON.stringify(buildListingFields(payloadValues)));
+      for (const withLocation of [false, true]) {
+        const id = `md01-regression-${type}-${size}-${withLocation ? "location" : "no-location"}`;
+        const hostDb = dbAsHost();
+        const batch = writeBatch(hostDb);
+        const listingData = {
+          hostId: users.host.uid,
+          ...publicFields,
+          createdAt: serverTimestamp(),
+          ...(withLocation ? JSON.parse(JSON.stringify(
+            listingLocationFields.buildPublicLocationFields(completeLocation),
+          )) : {}),
+        };
+        const privateData = {
+          hostId: users.host.uid,
+          accessInstructions: payloadValues.privateAccessInstructions,
+          ...(withLocation ? JSON.parse(JSON.stringify(
+            listingLocationFields.buildPrivateLocationFields(completeLocation),
+          )) : {}),
+          updatedAt: serverTimestamp(),
+        };
+        batch.set(doc(hostDb, `listings/${id}`), listingData);
+        batch.set(doc(hostDb, `listingPrivate/${id}`), privateData);
+        if (type === "cabin" && size === "complete" && withLocation) {
+          paddingSample = { listingData, privateData };
+        }
+
+        try {
+          await batch.commit();
+          if (size === "complete") {
+            if (isAccommodation(type)) {
+              await updateDoc(doc(hostDb, `listings/${id}`), {
+                accommodation: publicFields.accommodation,
+                stayAmenities: publicFields.stayAmenities,
+              });
+            } else {
+              await updateDoc(doc(hostDb, `listings/${id}`), {
+                rvCompatibility: publicFields.rvCompatibility,
+              });
+            }
+          }
+          await updateDoc(doc(hostDb, `listings/${id}`), {
+            title: `Edited ${type} ${size}`,
+          });
+          if (size === "minimum" && !withLocation) {
+            const maliciousId = `md01-malicious-${type}`;
+            const maliciousBatch = writeBatch(hostDb);
+            maliciousBatch.set(doc(hostDb, `listings/${maliciousId}`), {
+              ...listingData,
+              adminOnlyFlag: true,
+            });
+            maliciousBatch.set(doc(hostDb, `listingPrivate/${maliciousId}`), {
+              hostId: users.host.uid,
+              accessInstructions: "",
+              updatedAt: serverTimestamp(),
+            });
+            await assertFails(maliciousBatch.commit());
+
+            const unauthorizedDb = dbAsOther();
+            const unauthorizedBatch = writeBatch(unauthorizedDb);
+            unauthorizedBatch.set(doc(unauthorizedDb, `listings/md01-unauthorized-${type}`), listingData);
+            unauthorizedBatch.set(doc(unauthorizedDb, `listingPrivate/md01-unauthorized-${type}`), {
+              hostId: users.host.uid,
+              accessInstructions: "",
+              updatedAt: serverTimestamp(),
+            });
+            await assertFails(unauthorizedBatch.commit());
+          }
+          if (size === "complete" && withLocation) {
+            const publicListing = await getDoc(doc(dbAsGuest(), `listings/${id}`));
+            assert.equal(publicListing.data().exactLat, undefined);
+            assert.equal(publicListing.data().exactLng, undefined);
+            assert.equal(publicListing.data().accessInstructions, undefined);
+            await assertFails(getDoc(doc(dbAsGuest(), `listingPrivate/${id}`)));
+          }
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          failures.push(`${type} ${size} ${withLocation ? "with" : "without"} location, followed by listing edit/privacy check: ${detail}`);
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(failures, []);
+  assert.ok(paddingSample, "Complete application-generated cabin payload should be captured.");
+
+  const rules = fs.readFileSync(path.join(__dirname, "firestore.rules"), "utf8");
+  const functionStart = rules.indexOf("function safeListingCreateLocation");
+  const functionEnd = rules.indexOf("\n    }", functionStart);
+  assert.ok(functionStart >= 0 && functionEnd > functionStart, "Expected typed location helper in Rules.");
+  const locationFunction = rules.slice(functionStart, functionEnd);
+  const locationCheck = "        && ((!hasLatitude && !hasLongitude && !hasPrecision)";
+  assert.equal(locationFunction.split(locationCheck).length - 1, 1, "Expected a unique typed-location validation anchor.");
+  const paddingGroups = Array.from({ length: 15 }, (_, index) => {
+    const checks = Array.from({ length: 10 }, () => "true").join(" && ");
+    return `    function md01Padding${index}() {\n      return ${checks};\n    }`;
+  }).join("\n\n");
+  const paddingCalls = Array.from({ length: 15 }, (_, index) => `        && md01Padding${index}()`).join("\n");
+  const paddedFunction = locationFunction.replace(locationCheck, `${paddingCalls}\n${locationCheck}`);
+  const paddedRules = `${rules.slice(0, functionStart)}${paddingGroups}\n\n${paddedFunction}${rules.slice(functionEnd)}`;
+  const paddedEnv = await initializeTestEnvironment({
+    projectId: "demo-rvnb-rules-padding-test",
+    firestore: { rules: paddedRules },
+  });
+  try {
+    const paddedHost = paddedEnv.authenticatedContext(users.host.uid, { email_verified: true }).firestore();
+    const batch = writeBatch(paddedHost);
+    batch.set(doc(paddedHost, "listings/md01-padding-boundary"), paddingSample.listingData);
+    batch.set(doc(paddedHost, "listingPrivate/md01-padding-boundary"), paddingSample.privateData);
+    await assert.rejects(batch.commit(), (error) => {
+      assert.match(error.message, /maximum of 1000 expressions to evaluate/);
+      return true;
+    });
+  } finally {
+    await paddedEnv.cleanup();
+  }
+});
+
+test("MD-01 typed accommodation creation requires a secure atomic private pair", async () => {
+  const { DEFAULT_LISTING_FORM_VALUES, buildListingFields } = applicationListingForm();
+  const listingTypes = loadTypeScriptModule("src/lib/listing-types.ts");
+  const { EMPTY_ACCOMMODATION } = listingTypes;
+  const hostDb = dbAsHost();
+  const values = {
+    ...DEFAULT_LISTING_FORM_VALUES,
+    listingType: "cabin",
+    title: "Synthetic cabin",
+    city: "Austin",
+    stateCode: "TX",
+    description: "Synthetic accommodation.",
+    accommodation: {
+      ...EMPTY_ACCOMMODATION,
+      maxGuests: 1,
+      bedrooms: 0,
+      sleepingAreas: 1,
+      beds: { ...EMPTY_ACCOMMODATION.beds, single: 1 },
+    },
+    stayAmenities: {},
+  };
+  const publicFields = JSON.parse(JSON.stringify(buildListingFields(values)));
+  const listingData = {
+    hostId: users.host.uid,
+    ...publicFields,
+    createdAt: serverTimestamp(),
+  };
+  const privateData = {
+    hostId: users.host.uid,
+    accessInstructions: "",
+    updatedAt: serverTimestamp(),
+  };
+
+  await assertFails(setDoc(doc(hostDb, "listings/md01-no-private-pair"), listingData));
+
+  const createCabin = async (id, fields = listingData, privateFields = privateData) => {
+    const batch = writeBatch(hostDb);
+    batch.set(doc(hostDb, `listings/${id}`), fields);
+    batch.set(doc(hostDb, `listingPrivate/${id}`), privateFields);
+    await batch.commit();
+  };
+  await assertSucceeds(createCabin("md01-valid-private-pair"));
+
+  await assertFails(createCabin("md01-invalid-beds", {
+    ...listingData,
+    accommodation: {
+      ...listingData.accommodation,
+      beds: { ...listingData.accommodation.beds, injected: 1 },
+    },
+  }));
+  await assertFails(createCabin("md01-invalid-amenity", {
+    ...listingData,
+    stayAmenities: { unauthorizedAmenity: "available" },
+  }));
+  await assertFails(createCabin("md01-invalid-capacity", {
+    ...listingData,
+    accommodation: { ...listingData.accommodation, maxGuests: 0 },
+  }));
+  await assertFails(createCabin("md01-public-private-field", {
+    ...listingData,
+    accessInstructions: "Private gate code.",
+  }));
+  await assertFails(createCabin("md01-public-exact-location", {
+    ...listingData,
+    exactLat: 30.2672,
+  }));
+
+  const otherDb = dbAsOther();
+  const unauthorizedBatch = writeBatch(otherDb);
+  unauthorizedBatch.set(doc(otherDb, "listings/md01-unauthorized"), listingData);
+  unauthorizedBatch.set(doc(otherDb, "listingPrivate/md01-unauthorized"), privateData);
+  await assertFails(unauthorizedBatch.commit());
 });
 
 test("unverified accounts retain profile access but cannot publish listings, host offers, or booking inquiries", async () => {
