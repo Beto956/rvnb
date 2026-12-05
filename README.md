@@ -41,6 +41,16 @@ disables both Maps keys. Maps loaders and external geocoding are explicitly
 disabled in demo mode. Every page displays **RVNB DEMO — Synthetic Data**.
 Demo responses also use a local-only Content Security Policy that blocks
 external scripts and service connections, including production Firebase APIs.
+The Firebase CLI's unqualified project default is also `demo-rvnb-local`;
+non-demo operations must specify an explicit project and require separate
+authorization.
+
+For a fresh clone or an isolated local run, set `RVNB_DEMO_PROJECT_ID` to a
+unique `demo-`-prefixed ID before running `demo:start`, `demo:seed`, or
+`demo:export`. The launcher stores alternate-project snapshots in a separate
+`.firebase-demo-demo-<project-id>` directory, never in the founder's default
+`.firebase-demo` snapshot. The value is restricted to a safe demo-prefixed ID,
+must match the seed command's project, and Firebase credentials are rejected.
 
 Do not use plain `npm run dev`, `npm start`, or a production build for founder
 inspection: the unchanged `.env.local` contains non-demo configuration.

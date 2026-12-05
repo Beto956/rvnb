@@ -2,7 +2,7 @@
 
 **Document status:** Authoritative master plan. Future development sessions must reference and update this document.
 **Created:** 2026-12-03 (Phase 1 session)
-**Last updated:** 2026-12-04 (Phase 2 continuation, location privacy, and regression verification)
+**Last updated:** 2026-12-05 (Phase 2 final local reconciliation and acceptance handoff)
 **Supersedes:** `docs/RVNB_COMPREHENSIVE_E2E_VERIFICATION.md` and `docs/RVNB_LOGIC_AUDIT_VERIFIED.md` (both dated 2026-08-15; preserved as historical records — see "Historical documentation" below).
 
 ---
@@ -1654,3 +1654,81 @@ This archive supersedes none of the preserved historical archives; it captures
 the current tracked patch and all 51 eligible untracked files, including the
 Vercel gate and updated handoff. Its manifest and patch applicability are
 verified separately.
+
+## 25. Final Phase 2 reconciliation and founder standby — 2026-12-05
+
+This addendum supersedes earlier Phase 2 status/counts where they conflict,
+without deleting any dated history. The independent acceptance export is now
+available outside the repository at
+`C:\RVNB-QA\RVNB-Phase2-Acceptance-Export`; every manifest checksum matched.
+The audited branch/HEAD is `phase-2/core-marketplace` /
+`0300ebbd4d625de4cefe7ddfbb82082b34e18c8c`. The working tree remains
+uncommitted on that base.
+
+The original 195 criteria remain unchanged at 90 PASS, 50 FAIL, 21 BLOCKED,
+25 NOT RUN, and 9 N/A. The 20 supplemental rows remain separate. The additive
+reconciliation and final report are
+[`PHASE2_FINAL_ACCEPTANCE_RECONCILIATION.csv`](./PHASE2_FINAL_ACCEPTANCE_RECONCILIATION.csv)
+and [`PHASE2_FINAL_REPORT.md`](./PHASE2_FINAL_REPORT.md). They preserve
+Grok's results and identify local evidence, remaining dependencies, and the
+required independent retest. Phase 2 remains **not independently accepted**.
+
+Local remediation addressed the manual-pin marker, Request a Spot legacy
+draft preservation and field feedback, bounded legacy booking conflict scans,
+emulator-only test execution, listing edit allowlists and cancellation timezone
+snapshots, booking transition events, idempotency, quote snapshots, revenue
+status filtering, verified-email gates, query-string redirects, geocode auth,
+demo project isolation, and public listing contact-field denials. These are
+local changes and tests, not production migrations or Grok re-ratings.
+
+Remaining gates include production privacy audit/migration and deployed
+Rules/index/Functions parity; Rules cost measurements and a padding mutation
+guard; owner/legal decisions on roles, pricing, cancellation terms, caps, and
+public claims; Maps keys/billing/manual verification; Node 22 runtime parity;
+the complete authorization matrix; and independent Grok retesting. No
+production access, deployment, Maps request, spending, dependency upgrade,
+commit, push, merge, or Phase 3 implementation occurred.
+
+The final local regression, build/header verification, typecheck, lint, diff
+check, and recovery archive results are summarized in
+[`PHASE2_FINAL_REPORT.md`](./PHASE2_FINAL_REPORT.md). The latest recovery
+archive is outside the repository under the session `files` directory; see the
+final handoff addenda for its verified path and digest. All earlier recovery
+archives and historical documentation remain preserved.
+
+**Disposition:** founder review and separately authorized Git synchronization
+are the next gates. Grok owns independent acceptance. Phase 3 implementation
+and production release remain unauthorized and blocked.
+
+## 26. Founder-authorized synchronization and retest handoff — 2026-12-05
+
+The founder authorized a separate implementation commit followed by a
+documentation commit on `phase-2/core-marketplace`. The implementation commit
+is `da03c87727e69b9ae38dbfb8d7477e12c5f20c3c`; the exact final branch-tip SHA
+and remote verification are in the founder-delivered synchronization record.
+The branch baseline remains
+`0300ebbd4d625de4cefe7ddfbb82082b34e18c8c`.
+
+The pre-sync code review found and the implementation corrected two defects:
+the production CSP now allows only the configured `us-central1` Firebase
+callable origin, and private listing edits use merge semantics for delete
+sentinels. Regression coverage verifies the exact CSP origin and exercises the
+same listing-write helper with a local Firestore batch without committing.
+The complete 49-file inventory and Grok retest handoff are in
+[`PHASE2_GROK_QA_HANDOFF.md`](./PHASE2_GROK_QA_HANDOFF.md).
+
+Final regression: unit 127 passed / 3 emulator-only skips; emulator 39/39;
+Auth 1/1; Firestore Rules 104/104; Storage Rules 8/8; Functions 27/27; demo
+launcher 8/8; repeated booking contention N=2/5/10 passed. Typecheck and the
+synthetic-config build passed; lint had 0 errors and 25 warnings. The original
+195 statuses and 20 supplemental rows remain unchanged; Grok's NOT ACCEPTED
+decision still stands.
+
+The root `vercel.json` branch-specific deployment gate remains false, and CI
+pushes are limited to `main`; no deployment is expected from this branch
+synchronization. Production data and live Maps were not accessed. The founder snapshot was
+imported without reseeding or cleaning; the local listings page returned HTTP
+200 with 10 synthetic stays and Maps disabled, then the server was stopped.
+Snapshot timestamps remained unchanged. Independent retesting,
+production release, founder/legal decisions, and explicit Phase 3 scope
+authorization remain outstanding; no Phase 3 implementation is authorized.

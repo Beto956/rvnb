@@ -256,3 +256,156 @@ Phase 3 research; Alfred owns business development/commercial readiness;
 ChatGPT Work owns headquarters documentation/financial planning; ChatGPT owns
 coordination and architectural review; the founder retains final approval.
 This handoff does not assume or duplicate work assigned to the other roles.
+
+## Final acceptance reconciliation addendum — 2026-12-05
+
+This addendum supersedes the older baseline, criteria-access, and verification
+statements above. The checksummed independent export is now available outside
+the repository at `C:\RVNB-QA\RVNB-Phase2-Acceptance-Export`; all entries in
+its SHA-256 manifest match. The export corresponds to branch
+`phase-2/core-marketplace` at
+`0300ebbd4d625de4cefe7ddfbb82082b34e18c8c`.
+
+The original 195 criterion rows and their statuses were not changed. The 20
+supplemental findings remain separate. See
+[`PHASE2_FINAL_ACCEPTANCE_RECONCILIATION.csv`](./PHASE2_FINAL_ACCEPTANCE_RECONCILIATION.csv)
+for the additive local disposition and
+[`PHASE2_FINAL_REPORT.md`](./PHASE2_FINAL_REPORT.md) for defect, security,
+milestone, blocker, and retest details. The independent report's NOT ACCEPTED
+decision remains in effect; local implementation evidence is not a Grok
+re-rating.
+
+The final local regression workflow passed: unit 126/126 with three
+emulator-only skips, emulator 39/39, Auth 1/1, Firestore Rules 104/104,
+Storage Rules 8/8, Functions 27/27, and demo launcher 8/8. Repeated booking
+contention passed at N=2, 5, and 10. Separate build, lint, typecheck, headers,
+and archive results are recorded in the final report.
+
+No production data, live Maps service, or external deployment was used. The
+founder's populated demonstration snapshot and synthetic records were not
+reseeded, cleaned, or otherwise changed. Production privacy migration, live
+artifact parity, legal/owner decisions, Maps credentials/billing, Node 22
+runtime parity, and independent retesting remain gates.
+
+The candidate is still an uncommitted worktree based on the audited HEAD; no
+shared candidate SHA exists. Do not start Grok acceptance until the founder
+separately authorizes synchronization and provides the synchronized SHA. Keep
+the original QA export outside Git, preserve the branch-specific Vercel
+deployment restriction, and do not start Phase 3.
+
+The latest recovery archive is intentionally outside Git:
+
+- Path: `C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-phase2-final-recovery-20261205.zip`
+- SHA-256: `c4a6603e9dc37abbfdd33ff0cd7a4a973730ac13561f3119be43667389d550ba`
+- Extracted contents and all 11 payload entries in its internal checksum manifest verified.
+
+It preserves the pre-archive final remediation state and excludes the independent
+QA export, ignored emulator state, secrets, dependencies, and generated build
+output. The archive was created outside Git; no synchronization or deployment
+was performed.
+
+## Final synchronization and independent retest handoff — 2026-12-05
+
+The founder has authorized two separated commits on `phase-2/core-marketplace`.
+The implementation commit is
+`da03c87727e69b9ae38dbfb8d7477e12c5f20c3c`. A separate documentation commit
+follows it. The exact final branch-tip SHA and remote verification are in the
+founder-delivered synchronization record; use that full SHA for independent
+retesting, not the pre-sync baseline.
+
+The original acceptance report remains **NOT ACCEPTED**. The source matrix
+contains 195 original criteria plus 20 supplemental rows (215 total); every
+source column/value and original status is preserved in
+[`PHASE2_FINAL_ACCEPTANCE_RECONCILIATION.csv`](./PHASE2_FINAL_ACCEPTANCE_RECONCILIATION.csv).
+The local reconciliation is additive evidence only.
+
+### Complete changed-file inventory (49 files)
+
+**Implementation/configuration (31):**
+
+`.firebaserc`, `.gitignore`, `firestore.indexes.json`, `firestore.rules`,
+`next.config.ts`, `package.json`, `storage.rules`;
+`functions/demo-data.js`, `functions/inventory.js`, `functions/messaging.js`;
+`scripts/demo.cjs`;
+`src/app/account/edit/page.tsx`, `src/app/api/geocode/route.ts`;
+`src/app/components/HostBookingCalendar.tsx`,
+`src/app/components/HostBookingRequestsPanel.tsx`,
+`src/app/components/HostDashboardKpis.tsx`,
+`src/app/components/HostGuard.tsx`,
+`src/app/components/HostListingForm.tsx`,
+`src/app/components/HostRevenueSummary.tsx`,
+`src/app/components/HostStatsRow.tsx`,
+`src/app/components/hostDashboardUtils.ts`;
+`src/app/host/listings/[id]/edit/page.tsx`,
+`src/app/host/listings/new/page.tsx`, `src/app/host/page.tsx`,
+`src/app/listings/[id]/bookingpaneltemp.tsx`,
+`src/app/request-spot/details/detailspagecontent.tsx`,
+`src/app/request-spot/page.module.css`, `src/app/request-spot/page.tsx`,
+`src/app/search/page.tsx`, `src/lib/listing-location-fields.ts`,
+`src/lib/request-spot-draft.ts`.
+
+**Tests (12):**
+
+`firestore.rules.test.js`, `listing-photos.test.js`,
+`storage.rules.test.js`, `unique-stays.test.js`,
+`functions/demo-data.test.js`, `functions/functions-emulator.test.js`,
+`scripts/demo.test.cjs`, `functions/inventory-cost.test.js`,
+`geocode-auth.test.js`, `host-dashboard-metrics.test.js`,
+`host-listing-location.test.js`, `request-spot-draft.test.js`.
+
+**Documentation (6):**
+
+`README.md`, `docs/PHASE2_GIT_HANDOFF.md`,
+`docs/PHASE2_GROK_QA_HANDOFF.md`,
+`docs/RVNB_MASTER_DEVELOPMENT_PLAN.md`,
+`docs/PHASE2_FINAL_ACCEPTANCE_RECONCILIATION.csv`,
+`docs/PHASE2_FINAL_REPORT.md`.
+
+### Defect and verification summary
+
+The report's D01–D24 and SEC-01–SEC-20 tables remain the detailed defect-by-defect
+record. In the final pre-sync review, two additional implementation defects
+were corrected without changing Grok's criteria:
+
+- Production CSP now allows only the configured `us-central1-{projectId}`
+  Firebase callable origin; a regression test checks that exact origin and
+  rejects a broad Functions wildcard.
+- Listing edits without exact coordinates now use merge semantics for private
+  delete sentinels. A focused test exercises the same helper with a real local
+  Firestore `WriteBatch`, without committing or making a network request.
+
+Final local regression: unit 127 passed / 0 failed / 3 emulator-only skips;
+emulator 39/39; Auth 1/1; Firestore Rules 104/104; Storage Rules 8/8;
+Functions 27/27; demo launcher 8/8. Booking contention passed at N=2, 5, and
+10. `npx tsc --noEmit` and the synthetic-config production build passed.
+ESLint reported 0 errors and 25 warnings. No live Maps request or production
+access was used; no dependency versions changed.
+
+### Remaining decisions, limitations, and release gates
+
+- **Technical limitations:** Node 24.13.1 was used locally; Functions target
+  Node 22, so runtime parity remains unverified. Rules expression-cost and
+  padding-mutation evidence remain open. The persistent `.firebase-demo`
+  snapshot was imported without reseeding or cleaning; `/listings` returned
+  HTTP 200 and rendered 10 synthetic stays with Maps disabled. The demo server
+  was stopped afterward and snapshot timestamps remained unchanged.
+- **Founder/legal decisions:** host role policy; Request a Spot caps/policy;
+  pricing, fees, deposits and unknown charges; cancellation terms/version and
+  disclosures; notification policy; legal pages and public eligibility,
+  funding and credibility claims; any additive B6 criterion.
+- **Production release blockers:** authorized privacy audit/migration and
+  rollback; deployed Rules/index/Functions/app parity and deployment order;
+  Node 22/runtime plan; production CSP/header and monitoring/App Check/abuse
+  control review; Maps key restrictions, quotas/billing and manual pin review;
+  counsel approval and final release sign-off.
+- **Phase 3 technical entry (not production release):** synchronized and
+  independently accepted Phase 2 candidate; complete local regression on the
+  supported runtime; closure or explicit founder disposition of remaining
+  Phase 2 technical findings; and explicit founder authorization for a scoped
+  Phase 3 assignment. Production migrations, live Maps, legal/commercial
+  decisions and release approval remain separate production/commercial gates.
+
+Retest all 195 original criteria and applicable supplemental findings against
+the exact synchronized SHA in the founder-delivered synchronization record.
+Do not edit Grok's original criteria or declare independent acceptance on
+Grok's behalf.

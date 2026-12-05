@@ -211,3 +211,71 @@ git push -u origin phase-2/core-marketplace
 Do not run these commands until the founder authorizes synchronization. Recheck
 the current worktree and staged diff at that time; do not stage new or unrelated
 files merely because they share one of these directories.
+
+## Final synchronization-preparation addendum — 2026-12-05
+
+This addendum supersedes the older baseline, inventory counts, and synchronization
+authorization statements above. The current branch remains
+`phase-2/core-marketplace`, and HEAD remains
+`0300ebbd4d625de4cefe7ddfbb82082b34e18c8c`. The candidate worktree is dirty
+and uncommitted. The current founder directive expressly withholds commits,
+pushes, merges, and deployment; no synchronization action has been performed.
+
+The root `vercel.json` branch restriction for `phase-2/core-marketplace`
+remains present. Do not remove or broaden it. The independent acceptance export
+remains outside the repository. New in-repository deliverables are the final
+report, additive reconciliation CSV, and updates to this handoff, the QA
+handoff, and the authoritative Master Development Plan.
+
+After separate founder authorization only:
+
+1. Recheck `git status --short`, `git diff --check`, and the complete unstaged
+   diff; confirm no founder demo snapshot, credentials, emulator exports,
+   logs, build outputs, QA export, or unrelated files are staged.
+2. Verify the branch gate is included and recheck all explicit paths before
+   staging. Do not reuse the earlier 61/51 file counts or stale staging list.
+3. Use the reviewed two-commit structure only if still appropriate; inspect
+   staged diffs and tests before each commit. Include the required co-author
+   trailer. Push only after separate authorization and verify the resulting
+   shared SHA and deployment status.
+4. Stop if Vercel starts a deployment. The branch gate is not deployment
+   authorization.
+
+The final recovery archive is outside Git at:
+`C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-phase2-final-recovery-20261205.zip`
+
+Its SHA-256 is
+`c4a6603e9dc37abbfdd33ff0cd7a4a973730ac13561f3119be43667389d550ba`;
+extraction and all 11 payload entries in the internal checksum manifest
+verified. It preserves the pre-archive final remediation state and excludes
+the independent QA export, ignored emulator state, secrets, dependencies, and
+generated build output. No commit, push, merge, or deployment is authorized by
+this preparation note.
+
+## Founder-authorized final synchronization addendum — 2026-12-05
+
+The founder has now authorized the two-commit synchronization to
+`origin/phase-2/core-marketplace`; the previous no-sync instruction above is
+superseded by this dated addendum. The audited baseline was
+`0300ebbd4d625de4cefe7ddfbb82082b34e18c8c`; the upstream branch matched it
+before the push.
+
+- Implementation/tests commit:
+  `da03c87727e69b9ae38dbfb8d7477e12c5f20c3c` (43 reviewed files).
+- A separate documentation commit contains the six report, roadmap, handoff,
+  and README files. The exact final branch tip and remote equality are in the
+  founder-delivered synchronization record.
+- Root `vercel.json` keeps
+  `"deploymentEnabled": { "phase-2/core-marketplace": false }`; the CI workflow
+  triggers only on `main`. Vercel's official Git configuration documents this
+  branch setting as disabling deployments for commits on the named branch.
+  No deployment is expected from this synchronization. Stop if a deployment
+  nevertheless appears.
+- The 49-file inventory is in the final QA handoff. No external acceptance
+  export, recovery archive, emulator export, credentials, dependency versions,
+  or generated build artifact is staged. No force-push, merge, or PR is part
+  of this handoff.
+- Local regression and build/type/lint checks passed. The existing founder
+  snapshot was imported without seeding or cleaning; `/listings` returned
+  HTTP 200 with 10 synthetic stays and Maps disabled. The server was stopped
+  and snapshot timestamps remained unchanged.
