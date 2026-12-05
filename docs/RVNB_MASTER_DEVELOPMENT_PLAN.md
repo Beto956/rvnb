@@ -2,7 +2,7 @@
 
 **Document status:** Authoritative master plan. Future development sessions must reference and update this document.
 **Created:** 2026-12-03 (Phase 1 session)
-**Last updated:** 2026-12-05 (Phase 2 final local reconciliation and acceptance handoff)
+**Last updated:** 2026-12-05 (MD-01 remediation and targeted Grok retest handoff)
 **Supersedes:** `docs/RVNB_COMPREHENSIVE_E2E_VERIFICATION.md` and `docs/RVNB_LOGIC_AUDIT_VERIFIED.md` (both dated 2026-08-15; preserved as historical records — see "Historical documentation" below).
 
 ---
@@ -1732,3 +1732,68 @@ imported without reseeding or cleaning; the local listings page returned HTTP
 Snapshot timestamps remained unchanged. Independent retesting,
 production release, founder/legal decisions, and explicit Phase 3 scope
 authorization remain outstanding; no Phase 3 implementation is authorized.
+
+## 16. MD-01 listing creation Rules remediation — 2026-12-05
+
+This dated update applies only to MD-01 (High), mapped by Grok to SEC-23,
+DEV-B5, and CPX-AC6. It is local remediation evidence, not independent
+acceptance. Grok's original Phase 2 **NOT ACCEPTED** determination and all
+original criteria/results remain in force until Grok independently retests.
+
+**Baseline:** branch `phase-2/core-marketplace`, HEAD
+`fb0d1819ae8c39230fe214b94f2bf701dbffff7f`. The remediation is uncommitted
+and unpushed.
+
+**Root cause:** complete listing form payloads evaluated identity, field
+allowlists, location validation, RV compatibility, accommodation, and amenity
+checks in the same Rules create path. The Rules evaluator exceeded the
+1,000-expression ceiling for RV/land payloads with location and accommodation
+payloads without location. Earlier fixtures were not representative of the
+form-generated maximum combinations.
+
+**Local correction:** typed public listing creation retains verified-host
+authorization, ownership, strict type-specific field allowlists, required
+fields, pricing validation, coarse/private location checks, and the atomic
+public/private pair. Nested RV compatibility, accommodation, and amenity checks
+remain enforced when the paired private record is created against the public
+record after the batch. Update-time checks remain in place. No private exact
+coordinates or arrival instructions are made public, and no validation was
+removed.
+
+**Regression evidence:** Firestore Rules tests use the actual form payload
+builder for five listing types × minimum/complete values × with/without
+location (20 combinations), including subsequent edits, unauthorized writes,
+invalid public fields, and guest privacy boundaries. All 20 pass in the
+unmodified Rules. A test-only copy adding 150 `true` predicates through 15
+helpers is rejected with the emulator's 1,000-expression message. This is
+boundary evidence, not an exact expression count; Rules expression limits are
+distinct from document access-call limits and billing cost. No separate SEC-21
+requirement is certified by this test.
+
+Actual browser submission and edit succeeded in isolated project
+`demo-rvnb-md01-browser` using a synthetic verified host and no-location
+listing. Emulator-mode manual pin placement is disabled; no Maps key or
+external Maps request was used. Coordinate-bearing submissions and
+private/public location isolation are tested with the application-generated
+Rules matrix. Earlier isolated browser coverage created and edited all five
+types. The populated founder demo was not used, reset, cleaned, or reseeded.
+
+**Node 22 local regression:** Node `v22.23.5`; unit 127 passed/3
+emulator-only skips; emulator 39/39; Auth 1/1; Firestore Rules 106/106;
+Storage 8/8; Functions 27/27; demo launcher 8/8; booking concurrency N=2, 5,
+10 passed. TypeScript passed; ESLint 0 errors/25 warnings; synthetic-config
+build passed with Maps key unset. Functions Emulator reported host Node 22.
+These results do not prove deployed Firebase or production runtime parity.
+
+**Disposition:** locally resolved; Grok retest required. The additive
+disposition for CPX-AC6 is recorded in
+`docs/PHASE2_FINAL_ACCEPTANCE_RECONCILIATION.csv`; its original independent
+PASS remains untouched. Implementation/test files are `firestore.rules`,
+`firestore.rules.test.js`, `storage.rules.test.js`, and `unique-stays.test.js`.
+The report and targeted QA handoff contain the full test matrix and evidence.
+
+The verified recovery archive is outside this repository at
+`C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-md01-recovery-20261205.zip`;
+its adjacent `.sha256` file records the archive digest. Production access,
+deployment, Maps requests, spending, dependency upgrades, Git synchronization,
+and Phase 3 implementation remain unauthorized.

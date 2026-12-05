@@ -44,7 +44,7 @@ The original assessment remains **NOT ACCEPTED**. Local evidence below is implem
 | D06 | Locally addressed | Each trusted booking status transition writes an append-only `bookingEvents` record in the same transaction. Rules deny client mutation; Functions/Rules emulator tests cover events. |
 | D07 | Locally addressed | Host revenue summaries and upcoming counts exclude pending/declined/cancelled bookings; focused dashboard unit tests cover approved-only revenue. |
 | D08 | Open / documented limitation | Synthetic demo seeding still uses the Admin SDK for trusted fixtures and therefore is not Rules evidence. Security acceptance is instead tested through client/Functions paths. No seed or cleanup was run against the founder demo. |
-| D09 | Open | A measured Firestore Rules expression-cost guard and padding-mutation proof were not completed. Negative tests may log the emulator's 1,000-expression ceiling; this is not represented as a passing cost measurement. |
+| D09 | Locally addressed; exact expression count unavailable; Grok retest required | Complete application-generated listing payloads pass the Rules Emulator matrix. A padded mutation is rejected with the 1,000-expression evaluation-limit message. This is boundary evidence, not an exact expression count or a billing/access-call measurement. |
 | D10 | Owner/legal blocked | No cancellation/ refund policy text or pre-request disclosure was invented. The booking records a policy version and time-zone snapshot, but owner-approved terms and wording remain required. |
 | D11 | Partially addressed | `RVNB_DEMO_PROJECT_ID` is optional and guarded; alternate projects use isolated snapshots. Fresh-clone walkthrough reproducibility and the original founder-only booking are not reproduced or verified. |
 | D12 | Process / owner action | The original matrix is immutable. A B6 acceptance row can only be added as a separately approved supplemental criterion; it was not inserted into Grok's original matrix. |
@@ -77,7 +77,7 @@ The final `npm run test:regression` run completed successfully after the Rules p
 | `npm run test:unit` | 127 passed, 0 failed, 3 emulator-only skips (130 total) |
 | `npm run test:emulator` | 39 passed, 0 failed |
 | `npm run test:auth` | 1 passed, 0 failed |
-| `npm run test:rules` | 104 passed, 0 failed |
+| `npm run test:rules` | 106 passed, 0 failed |
 | `npm run test:rules:storage` | 8 passed, 0 failed |
 | `npm run test:functions` | 27 passed, 0 failed |
 | `npm run test:demo` | 8 passed, 0 failed |
@@ -94,7 +94,7 @@ The initial focused Storage test exposed a test fixture that used `setDoc` over 
 | `npm run build` | Passed with synthetic `demo-rvnb-build` Firebase configuration. Next.js 16.5.0 listed 45 app routes, including `/api/geocode`; the generated app-path manifest has 47 entries including global-error, not-found, and favicon handlers. No live Maps request was made. |
 | Local production response | `GET http://127.0.0.1:3917/` returned 200. Observed CSP with `frame-ancestors 'none'` and `object-src 'none'`, X-Frame-Options DENY, nosniff, Referrer-Policy, Permissions-Policy, COOP, HSTS, and no `X-Powered-By`. The test server was stopped. This is local evidence only. |
 | Founder demo runtime | Started with `npm run demo:start`, importing the existing `.firebase-demo` snapshot without seeding or cleaning. Browser loaded `/listings` with HTTP 200 and rendered 10 synthetic stays; Maps remained unavailable in demo mode. The server was stopped afterward, and export timestamps remained unchanged. |
-| Node runtime | Local Node v24.13.1; Functions target Node 22. Node 22 parity remains unverified. |
+| Node runtime | Local verification rerun with Node v22.23.5; Functions Emulator reported host Node 22. Production runtime configuration and deployed parity remain unverified. |
 | `git diff --check` | Passed after final edits; only line-ending conversion warnings were reported by Git for two files. |
 | QA package SHA-256 | Every manifest entry matched. |
 | Recovery archive | `C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-phase2-final-recovery-20261205.zip`; archive SHA-256 `c4a6603e9dc37abbfdd33ff0cd7a4a973730ac13561f3119be43667389d550ba`. Extracted contents and all entries in its internal SHA-256 manifest were verified. |
@@ -135,7 +135,7 @@ No live Maps key/API call, production Firebase access, production deployment, bi
 
 | Milestone | Local status | Outstanding gate |
 |---|---|---|
-| A — Technical stabilization and security | Core code and local suites verified | Rules cost measurement, Node 22 parity, global App Check/monitoring decision, production privacy/deployment parity. |
+| A — Technical stabilization and security | Core code and local suites verified | Exact Rules expression counts remain unavailable; the padding test is boundary evidence only. Global App Check/monitoring decisions and production privacy/deployment parity remain open. |
 | B — Pricing, RV compatibility, and location privacy | Local workflow and privacy boundaries improved; quote snapshot present | Live/manual Maps checks, owner pricing policy, legacy production privacy migration, independent retest. |
 | C — Requests, notifications, and messaging | Draft preservation, idempotency, audit, rate limits, and terminal-thread controls locally tested | Cancellation terms, preferences/policy decisions, external email/SMS and deployed delivery. |
 | D — Prospective hosts and credibility | Private inquiry path remains available locally; Host Growth intake remains paused | Owner/legal review of terms, claims, eligibility and public copy. |
@@ -190,7 +190,7 @@ Grok owns the independent result. The local reconciliation CSV is additive evide
 
 **Not ready to start Phase 3 implementation.**
 
-Mandatory technical entry gates are: synchronized Phase 2 candidate, successful local regression and runtime parity on the supported Node 22 target, resolution or explicit owner acceptance of remaining Phase 2 technical findings (including Rules cost/padding evidence), independent Grok retest of all original and supplemental criteria, and explicit founder authorization for a defined Phase 3 scope.
+Mandatory technical entry gates are: synchronized Phase 2 candidate, successful local regression on the supported Node 22 target, independent Grok retest of all original and supplemental criteria (including review of the local MD-01 payload and padding-boundary evidence), disposition of remaining Phase 2 technical findings, and explicit founder authorization for a defined Phase 3 scope. The local boundary test does not provide an exact expression count or certify any separate SEC-21 requirement.
 
 Production deployment and commercial launch gates are distinct: production privacy audit/migration and deployed Rules/index/Functions parity; approved deployment order and smoke-test owner; Maps credentials, quotas/billing and manual pin review; production monitoring/App Check and abuse-control acceptance; approved legal, pricing, cancellation, host-role, eligibility and funding language; and final release sign-off. These items do not by themselves authorize or require Phase 3 implementation. No Phase 3 work was started.
 
@@ -205,3 +205,115 @@ The final recovery checkpoint is stored outside the repository and preserves ear
 The archive is outside Git and excludes the independent QA export, ignored emulator state, secrets, dependencies, and generated build output. It captures the final remediation before the two additional pre-synchronization review corrections above; the Git implementation commit is the recovery point for those corrections.
 
 **Disposition:** deliver this report, reconciliation CSV, updated Master Development Plan, QA/Git handoffs, and recovery checkpoint to the founder and Grok. The separate founder directive authorizes only the two-commit push to `origin/phase-2/core-marketplace`. No production access, deployment, Maps requests, spending, dependency upgrades, merges, pull requests, or Phase 3 implementation are authorized.
+
+## MD-01 remediation addendum — 2026-12-05
+
+**Disposition:** MD-01 is locally resolved in the uncommitted candidate based
+on `phase-2/core-marketplace` at
+`fb0d1819ae8c39230fe214b94f2bf701dbffff7f`. This does not change Grok's
+original **NOT ACCEPTED** determination or independently re-rate any original
+criterion. Grok must retest the synchronized implementation.
+
+### Root cause and correction
+
+Before the correction, the listing-create Rules path evaluated public listing
+authorization, coarse/private location checks, RV compatibility, and
+accommodation/amenity validation together. Full form-generated payloads
+exceeded Firestore's 1,000-expression evaluation ceiling: RV/land payloads
+failed with location, and accommodation payloads could fail without location.
+The earlier Rules fixtures did not exercise the complete payloads produced by
+the application form.
+
+Creation now keeps authentication, host ownership, typed public field
+allowlists, required core values, pricing checks, coarse-location consistency,
+and the atomic public/private listing pair enforced. Nested RV compatibility,
+accommodation, and stay-amenity validation is evaluated on the private-create
+path against the public listing after the same atomic batch. Existing listing
+updates retain their separate typed and nested validation. The change does not
+permit client-only trust, remove field checks, or expose private location or
+arrival data.
+
+### Before-and-after and test matrix
+
+| Evidence | Before | After |
+|---|---|---|
+| Firestore Rules, complete application-generated values | Reproduced the reported expression-limit failures on the isolated Emulator. | All 20 combinations pass: five supported types (`rv_space`, `land_space`, `host_rv`, `mobile_home`, `cabin`) × minimum/complete values × with/without location. |
+| Required nested data and location | Accommodation and RV validation shared the expensive create path. | Compatibility, accommodation, and amenity checks remain enforced through the paired private create; coarse public coordinates must match valid private coordinates. |
+| Atomic creation and edits | Typed creation could be represented by fixtures that did not match the application pair. | Public listing and private companion must be created atomically; each type's complete record is subsequently edited in Rules tests. |
+| Denial and privacy cases | Complete legitimate payloads were not represented in prior fixtures. | Regression cases reject another user's creation and unexpected public fields; public reads omit exact coordinates/instructions and private reads remain denied to guests. |
+| Browser workflow | Earlier test fixtures did not prove the actual browser submission path. | In a fresh `demo-rvnb-md01-browser` emulator project, an authenticated, verified synthetic host created a listing in the actual form and edited it successfully without location. A first attempt with a stale pre-verification token was correctly denied; after reauthentication with the verified claim, creation and edit succeeded. |
+
+The emulator-mode browser intentionally disables manual map pin placement and
+no Maps API key or external Maps request was used. Therefore the browser path
+did not submit coordinates; create-with-location and private/public coordinate
+separation are covered by the application-generated Rules matrix, not claimed
+as a live Maps/browser test. Earlier isolated browser coverage also created
+and edited all five listing types. The founder's persistent demo was not used.
+
+### Expression-budget evidence and boundaries
+
+The Firestore Emulator does not provide a reliable exact expression counter in
+this workflow. The regression creates a mutation-only Rules copy with 15
+helpers containing ten `true` predicates each, then invokes all helpers on a
+complete application-generated cabin payload. The padded operation is rejected
+with `maximum of 1000 expressions to evaluate`; the same unpadded payload
+passes. This demonstrates that the complete unpadded path has meaningful
+headroom against this mutation, but it does not claim an exact count or a
+specific numeric headroom.
+
+Expression evaluation is distinct from document access-call limits and billing
+cost. This test neither measures access-call consumption nor production cost,
+and it does not implement or certify any separate SEC-21 requirement.
+
+### Regression results
+
+All relevant local checks were rerun with Node `v22.23.5`:
+
+| Check | Result |
+|---|---|
+| Unit | 127 passed, 0 failed, 3 emulator-only skips (130 total). |
+| Emulator integration | 39/39 passed. |
+| Authentication Emulator | 1/1 passed. |
+| Firestore Rules Emulator | 106/106 passed, including the complete payload and padded-boundary cases. |
+| Storage Rules Emulator | 8/8 passed. |
+| Firebase Functions Emulator | 27/27 passed; repeated approval contention passed at N=2, 5, and 10. |
+| Demo launcher | 8/8 passed. |
+| TypeScript | `tsc --noEmit` passed. |
+| ESLint | 0 errors, 25 warnings. |
+| Synthetic-configuration production build | Passed with Maps key unset; 41 routes generated. |
+| `git diff --check` | Passed after documentation updates. |
+
+The Functions Emulator explicitly reported host Node 22. These results are
+isolated local evidence and do not verify deployed Firebase configuration,
+production Rules, or production runtime.
+
+### MD-01 disposition mapping and changed files
+
+The local disposition for MD-01 / SEC-23 / DEV-B5 / CPX-AC6 is **locally
+resolved; independent Grok retest required**. The original matrix values,
+criterion wording, and Grok result remain unchanged; CPX-AC6's original PASS
+is retained and the added local disposition is recorded separately.
+
+Implementation/test files changed for this remediation:
+
+- `firestore.rules`
+- `firestore.rules.test.js`
+- `storage.rules.test.js`
+- `unique-stays.test.js`
+
+Documentation updated for the remediation:
+
+- `docs/PHASE2_FINAL_REPORT.md`
+- `docs/PHASE2_GROK_QA_HANDOFF.md`
+- `docs/RVNB_MASTER_DEVELOPMENT_PLAN.md`
+- `docs/PHASE2_FINAL_ACCEPTANCE_RECONCILIATION.csv`
+
+No separate confirmed mandatory defect outside MD-01 was implemented. The
+branch-specific Vercel deployment restriction remains unchanged. No commits,
+pushes, merges, deployments, production access, Maps requests, spending,
+dependency upgrades, or Phase 3 work occurred.
+
+The verified recovery checkpoint is outside the repository at
+`C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-md01-recovery-20261205.zip`;
+its SHA-256 is recorded in the adjacent `.sha256` file. Grok's original
+independent QA package and historical reports remain preserved.

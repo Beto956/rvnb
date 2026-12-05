@@ -409,3 +409,108 @@ Retest all 195 original criteria and applicable supplemental findings against
 the exact synchronized SHA in the founder-delivered synchronization record.
 Do not edit Grok's original criteria or declare independent acceptance on
 Grok's behalf.
+
+## Targeted MD-01 retest handoff — 2026-12-05
+
+This dated section supersedes earlier runtime and Rules-count statements in
+this handoff for the MD-01 candidate; prior Phase 2 results remain historical.
+
+This handoff covers only the founder-authorized MD-01 correction. The current
+local candidate is on `phase-2/core-marketplace`, based on
+`fb0d1819ae8c39230fe214b94f2bf701dbffff7f`; the fix remains uncommitted and
+unpushed. No shared candidate SHA has been created. Grok's original **NOT
+ACCEPTED** determination remains in force pending independent retest.
+
+### Defect and implementation
+
+MD-01 (High), mapped by Grok to SEC-23, DEV-B5, and CPX-AC6, was caused by
+complete application-generated listing payloads evaluating nested RV
+compatibility/accommodation checks and location/public validation together on
+the listing create path. The Rules evaluator exceeded its 1,000-expression
+limit for the reported RV/land-with-location and accommodation-without-location
+cases.
+
+The correction preserves verified-host authorization, ownership, strict
+type-specific public allowlists, core-field/pricing checks, coarse/private
+location validation, and an atomic listing plus `listingPrivate` pair. Nested
+RV compatibility, accommodation, and amenity checks remain enforced in the
+private-create validation against the post-batch public listing. Update
+validation remains in place. Exact coordinates and arrival instructions remain
+private.
+
+### Changed-file inventory
+
+**Implementation and regression files (4):**
+
+- `firestore.rules`
+- `firestore.rules.test.js`
+- `storage.rules.test.js`
+- `unique-stays.test.js`
+
+**Updated documentation (4):**
+
+- `docs/PHASE2_FINAL_REPORT.md`
+- `docs/PHASE2_GROK_QA_HANDOFF.md`
+- `docs/RVNB_MASTER_DEVELOPMENT_PLAN.md`
+- `docs/PHASE2_FINAL_ACCEPTANCE_RECONCILIATION.csv`
+
+The CSV preserves all original criterion text and results. Its additive local
+disposition for CPX-AC6 now records MD-01 as locally addressed and awaiting
+Grok; the original independent PASS remains unchanged. The MD-01 report table
+also records the SEC-23 / DEV-B5 / CPX-AC6 mapping. Do not treat either local
+disposition as independent acceptance.
+
+### Local evidence to reproduce
+
+- `npm run test:rules` under Node `v22.23.5`: 106/106 passed. The test loads
+  the actual form payload builder and exercises 20 combinations: five listing
+  types, minimum and complete values, and with/without location. It verifies
+  subsequent updates, unauthorized creation, malformed public fields, and
+  guest privacy boundaries.
+- A mutation-only Rules copy invokes 15 helpers with ten `true` predicates
+  each on a complete cabin payload. The padded operation is denied with
+  `maximum of 1000 expressions to evaluate`; the same unpadded complete payload
+  passes. The emulator does not expose a reliable exact expression count.
+- The Functions/Firestore distinction matters: this is Rules expression-limit
+  evidence, not a document access-call count or billing-cost measurement. It
+  does not certify any separate SEC-21 requirement.
+- The actual form was used in a fresh `demo-rvnb-md01-browser` emulator project
+  with a synthetic verified host. RV-space no-location creation and a later
+  title edit succeeded. The first attempt used a stale pre-verification token
+  and was denied; after logout/login, the refreshed verified token succeeded.
+  Earlier isolated browser coverage created and edited all five types.
+- No Maps key or external Maps request was used. Emulator mode intentionally
+  disables map pin placement, so coordinate-bearing browser submission was
+  not run. Coordinate-bearing and private/public separation cases pass in the
+  Rules Emulator payload matrix.
+- Full Node 22 regression: unit 127 passed/3 emulator-only skips; emulator
+  39/39; Auth 1/1; Firestore Rules 106/106; Storage 8/8; Functions 27/27;
+  demo launcher 8/8. Booking contention passed at N=2, 5, and 10. TypeScript
+  passed; ESLint had 0 errors/25 warnings; synthetic-config production build
+  passed (41 routes).
+
+### Independent retest request
+
+1. Reproduce the five-type, minimum/complete, location/no-location matrix using
+   the application payload builder. Confirm the atomic public/private pair is
+   required.
+2. Verify that compatibility, accommodation, and amenity validation still
+   rejects malformed values, while legitimate max-combination app payloads
+   pass without create-then-edit.
+3. Independently run the padding mutation and confirm the emulator reports
+   the expression evaluation ceiling for the padded case, not an access-call
+   limit. Do not infer a numeric expression count from this test.
+4. Recheck ownership, verified-email requirements, public/private data
+   isolation, location consistency, and existing listing-update restrictions.
+5. Preserve every original criterion and Grok result; record a new independent
+   status only after Grok's own retest.
+
+No separate confirmed mandatory defect outside MD-01 was implemented. The
+founder's persistent demo, external QA originals, and historical reports were
+preserved. The branch-specific Vercel deployment gate remains intact. No
+commit, push, deployment, production access, Maps request, spending, dependency
+upgrade, or Phase 3 work was performed.
+
+The verified recovery checkpoint is outside the repository at
+`C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-md01-recovery-20261205.zip`;
+the adjacent `.sha256` file records its digest.
