@@ -13,6 +13,14 @@ const locationPrivacy = (() => {
   vm.runInNewContext(compiled, { exports });
   return exports;
 })();
+const listingLocationFields = (() => {
+  const compiled = ts.transpileModule(readFileSync("src/lib/listing-location-fields.ts", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(compiled, { exports, require: () => locationPrivacy });
+  return exports;
+})();
 const rvCompatibility = (() => {
   const compiled = ts.transpileModule(readFileSync("src/lib/rv-compatibility.ts", "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -253,6 +261,7 @@ test("shared form saves details before photos, locks duplicate clicks and never 
     "@/lib/pricing-estimate":pricing,
     "@/lib/rv-compatibility":rvCompatibility,
     "@/lib/location-privacy":locationPrivacy,
+    "@/lib/listing-location-fields":listingLocationFields,
   });
   const props={initialValues:{...h.module.DEFAULT_LISTING_FORM_VALUES,title:"Test listing",city:"Austin",stateCode:"TX"},saving:false,status:"",submitLabel:"Save",savingLabel:"Saving",
     photoOwnerId:"owner",onComplete:()=>{completes++;},onSubmit:()=>new Promise(resolve=>{resolveDetails=resolve;})};

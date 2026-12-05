@@ -7,6 +7,7 @@ const vm = require("node:vm");
 const React = require("react"), jsx = require("react/jsx-runtime");
 const pricing = require("./functions/pricing-estimate");
 const locationPrivacy=load("src/lib/location-privacy.ts");
+const locationFields=load("src/lib/listing-location-fields.ts",{"./location-privacy":locationPrivacy});
 const rvCompatibility = (() => {
   const exports = {};
   vm.runInNewContext(ts.transpileModule(readFileSync("src/lib/rv-compatibility.ts", "utf8"), {
@@ -42,7 +43,7 @@ const textContent=value=>{
 const accommodation=(overrides={})=>({...plain(types.EMPTY_ACCOMMODATION),maxGuests:4,beds:{single:0,double:0,queen:1,king:0,bunk:1,sofa:0},
   rvType:"Travel trailer",rvLengthFt:28,...overrides});
 const listing=(type="cabin",overrides={})=>({
-  listingType:type,hostId:"host",title:"Local demo accommodation",city:"Austin",state:"TX",
+  listingType:type,hostId:"host",title:"Local demo accommodation",city:"Austin",state:"TX",publicPrivacyVersion:1,
   description:"Local fixture description, not live inventory.",price:90,pricingType:"Night",
   accommodation:accommodation(),stayAmenities:{wifi:"shared",bathroom:"private",fullKitchen:"private"},...overrides,
 });
@@ -145,6 +146,7 @@ test("shared host form supports each type, preserves photos/prices and dormant f
     "@/lib/listing-types":types,"@/lib/stay-amenities":amenities,"@/lib/pricing-estimate":pricing,
     "@/lib/rv-compatibility":rvCompatibility,
     "@/lib/location-privacy":locationPrivacy,
+    "@/lib/listing-location-fields":locationFields,
   });
   const base={...h.module.DEFAULT_LISTING_FORM_VALUES,title:"Demo",city:"Austin",stateCode:"TX",description:"A demo accommodation description.",
     accommodation:accommodation(),stayAmenities:{wifi:"private"},price:123};
@@ -266,10 +268,11 @@ test("host requests and traveler trips retain offering/guests without turning un
     destination:"Austin, TX",classification:"upcoming",reviewed:false}]}));
   assert.match(trips,/Cabin.*4 guests/);
   const metrics=load("src/app/components/hostDashboardUtils.ts");
-  assert.equal(metrics.getLifetimeRevenue([{...row,listingId:"demo",estimatedTotal:null}]),0);
+  const approvedRow={...row,status:"approved"};
+  assert.equal(metrics.getLifetimeRevenue([{...approvedRow,listingId:"demo",estimatedTotal:null}]),0);
   assert.equal(metrics.getLifetimeRevenue([
-    {...row,listingId:"demo",estimatedTotal:0.1,estimatedTotalCents:10},
-    {...row,id:"second",listingId:"demo",estimatedTotal:0.2,estimatedTotalCents:20},
+    {...approvedRow,listingId:"demo",estimatedTotal:0.1,estimatedTotalCents:10},
+    {...approvedRow,id:"second",listingId:"demo",estimatedTotal:0.2,estimatedTotalCents:20},
   ]),0.3);
 });
 
@@ -302,7 +305,11 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
       }
       await assertFails(fs.setDoc(ref(anon,"anon"),listing()));
       await assertFails(fs.setDoc(ref(other,"spoof"),listing()));
-      const found=await assertSucceeds(fs.getDocs(fs.query(fs.collection(anon,"listings"),fs.where("listingType","in",["host_rv","mobile_home","cabin"]))));
+      const found=await assertSucceeds(fs.getDocs(fs.query(
+        fs.collection(anon,"listings"),
+        fs.where("publicPrivacyVersion","==",1),
+        fs.where("listingType","in",["host_rv","mobile_home","cabin"]),
+      )));
       assert.equal(found.size,3);
     });
     await t.test("types, capacities, sleeping data, amenities and prices reject malformed writes",async()=>{
@@ -326,9 +333,21 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
       assert.equal(saved.accommodation.maxGuests,4);assert.equal(saved.stayAmenities.wifi,"shared");
       assert.equal(saved.imageUrl,"https://example.test/photo.webp");
       await assertFails(fs.updateDoc(ref(host,"switch"),{listingType:fs.deleteField()}));
-      await assertSucceeds(fs.setDoc(ref(host,"legacy"),{hostId:"host",title:"Legacy space",power:"special unknown",oldCustom:"preserved"}));
+      await env.withSecurityRulesDisabled(async context=>{
+        await fs.setDoc(ref(context.firestore(),"legacy"),{
+          hostId:"host",title:"Legacy space",power:"special unknown",oldCustom:"preserved",
+        });
+      });
+      await assertFails(fs.updateDoc(ref(host,"legacy"),{title:"Legacy title updated"}));
+      await env.withSecurityRulesDisabled(async context=>{
+        await fs.setDoc(ref(context.firestore(),"legacy"),{
+          hostId:"host",title:"Sanitized legacy space",city:"Austin",state:"TX",
+          description:"Sanitized public description.",price:90,pricingType:"Night",
+          publicPrivacyVersion:1,
+        });
+      });
       await assertSucceeds(fs.updateDoc(ref(host,"legacy"),{title:"Legacy title updated"}));
-      assert.equal((await fs.getDoc(ref(host,"legacy"))).data().power,"special unknown");
+      assert.equal((await fs.getDoc(ref(host,"legacy"))).data().publicPrivacyVersion,1);
     });
     await t.test("booking inquiries are callable-only for every listing period and type",async()=>{
       await assertFails(send(guest,"cabin"));

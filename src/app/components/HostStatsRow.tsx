@@ -96,7 +96,7 @@ export default function HostStatsRow({ listings, bookings, pendingCount }: Props
       key: "upcoming",
       label: "Upcoming Bookings",
       value: String(upcomingCount),
-      sub: upcomingCount === 0 ? "No upcoming stays" : "Approved & pending stays",
+      sub: upcomingCount === 0 ? "No approved upcoming stays" : "Approved reservations",
     },
     {
       key: "occupancy",
@@ -114,7 +114,7 @@ export default function HostStatsRow({ listings, bookings, pendingCount }: Props
       key: "revenue",
       label: "Revenue This Month",
       value: formatMoney(revenueThisMonth),
-      sub: revenueThisMonth === 0 ? "No revenue yet" : "Non-cancelled bookings",
+      sub: revenueThisMonth === 0 ? "No approved estimates yet" : "Approved estimates, not collected payments",
     },
     {
       key: "pending",

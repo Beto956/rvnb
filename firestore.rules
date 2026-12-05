@@ -143,7 +143,11 @@ service cloud.firestore {
         && !data.keys().hasAny([
           'exactLat', 'exactLng', 'geocodeAddress', 'formattedAddress', 'placeId',
           'address', 'streetAddress', 'exactAddress', 'privateAddress',
-          'accessInstructions', 'arrivalInstructions', 'gateCode'
+          'accessInstructions', 'arrivalInstructions', 'gateCode',
+          'email', 'emailAddress', 'phone', 'phoneNumber', 'telephone',
+          'contact', 'contactInfo', 'contactDetails', 'contactEmail', 'contactPhone',
+          'hostEmail', 'hostPhone', 'ownerEmail', 'ownerPhone',
+          'requesterEmail', 'requesterPhone'
         ])
         && (!data.keys().hasAny(['rvCompatibility'])
           || (data.rvCompatibility is map
@@ -702,6 +706,9 @@ service cloud.firestore {
       allow read: if isOwner() || (signedIn() && request.auth.uid == userId);
       allow create: if signedIn()
         && request.auth.uid == userId
+        && request.resource.data.keys().hasAll(['email', 'role', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['email', 'role', 'createdAt'])
+        && request.resource.data.email == request.auth.token.email
         && request.resource.data.role in ['guest', 'host'];
       allow update: if signedIn()
         && request.auth.uid == userId
@@ -859,9 +866,9 @@ service cloud.firestore {
               && safeStayAmenities(data.stayAmenities))));
     }
 
-    function safeTypedListingForUpdate(data, listingId) {
+    function safeTypedListingForUpdate(data) {
       return data.listingType in ['rv_space', 'land_space', 'host_rv', 'mobile_home', 'cabin']
-        && safePublicLocation(data, listingId)
+        && data.publicPrivacyVersion == 1
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.city is string && data.city.size() >= 1 && data.city.size() <= 120
         && data.state is string && data.state.size() == 2
@@ -869,14 +876,27 @@ service cloud.firestore {
         && safeMoney(data.price)
         && data.pricingType in ['Night', 'Weekly', 'Monthly']
         && (!data.keys().hasAny(['pricing']) || safePricing(data.pricing))
-        && (!data.keys().hasAny(['rvCompatibility']) || safeRvCompatibility(data.rvCompatibility))
-        && (!accommodationType(data.listingType)
-          || (data.description.size() > 0 && safeAccommodation(data.accommodation, data.listingType)
-            && safeStayAmenities(data.stayAmenities)));
+        && (!data.keys().hasAny(['rvCompatibility']) || safeRvCompatibility(data.rvCompatibility));
     }
 
     function safeExistingListingUpdate(changed, after, listingId) {
-      return safePublicLocation(after, listingId)
+      return changed.hasOnly([
+          'title', 'city', 'state', 'description', 'price', 'pricePerNight',
+          'pricingType', 'pricing', 'nearbyAttractions', 'listingType',
+          'rvCompatibility', 'accommodation', 'stayAmenities', 'maxLengthFt',
+          'hookups', 'power', 'water', 'sewer', 'laundry', 'wifi',
+          'petsAllowed', 'firePit', 'picnicTable', 'pullThrough', 'trashPickup',
+          'securityCameras', 'gym', 'bathrooms', 'showers',
+          'publicPrivacyVersion', 'lat', 'lng', 'locationPrecision',
+          'photos', 'imageUrl', 'photoURL', 'photoAssets', 'photoPaths'
+        ])
+        && (!changed.hasAny(['publicPrivacyVersion']) || after.publicPrivacyVersion == 1)
+        && (changed.hasOnly(['photos', 'imageUrl', 'photoURL', 'photoAssets', 'photoPaths'])
+          || after.get('publicPrivacyVersion', null) == 1)
+        && (!changed.hasAny(['nearbyAttractions'])
+          || (after.nearbyAttractions is string && after.nearbyAttractions.size() <= 1000))
+        && (!changed.hasAny(['publicPrivacyVersion', 'lat', 'lng', 'locationPrecision'])
+          || safePublicLocation(after, listingId))
         && (!changed.hasAny(['title']) || (after.title is string && after.title.size() >= 1 && after.title.size() <= 200))
         && (!changed.hasAny(['city']) || (after.city is string && after.city.size() >= 1 && after.city.size() <= 120))
         && (!changed.hasAny(['state']) || (after.state is string && after.state.size() == 2))
@@ -894,7 +914,7 @@ service cloud.firestore {
           || !after.keys().hasAny(['rvCompatibility'])
           || safeRvCompatibility(after.rvCompatibility))
         && (!accommodationType(after.get('listingType', null))
-          || (!changed.hasAny(['accommodation', 'stayAmenities'])
+          || (!changed.hasAny(['accommodation', 'stayAmenities', 'listingType'])
             || (after.description is string && after.description.size() > 0
               && safeAccommodation(after.get('accommodation', null), after.listingType)
               && safeStayAmenities(after.get('stayAmenities', null)))));
@@ -903,9 +923,10 @@ service cloud.firestore {
     function safeTypedListingUpdate(before, after, listingId) {
       let changed = after.diff(before).affectedKeys();
       return before.hostId == after.hostId
+        && safeExistingListingUpdate(changed, after, listingId)
         && (changed.hasAny(['listingType'])
-          ? safeTypedListingForUpdate(after, listingId)
-          : safeExistingListingUpdate(changed, after, listingId));
+          ? safeTypedListingForUpdate(after)
+          : true);
     }
 
     match /listings/{listingId} {
@@ -914,7 +935,7 @@ service cloud.firestore {
         || safePublicListing(resource.data);
       allow list: if isOwner()
         || (signedIn() && resource.data.hostId == request.auth.uid)
-        || resource.data.publicPrivacyVersion == 1;
+        || resource.data.get('publicPrivacyVersion', null) == 1;
       allow create: if emailVerified()
         && request.resource.data.hostId == request.auth.uid
         && safeTypedListing(request.resource.data, listingId);
@@ -930,10 +951,12 @@ service cloud.firestore {
       allow get: if emailVerified() && ownsListing(listingId);
       allow list: if false;
       allow create: if ownsListingAfter(listingId)
+        && !request.resource.data.keys().hasAny(['isDemoRecord'])
         && safeListingPrivate(request.resource.data, request.auth.uid);
       allow update: if emailVerified()
         && ownsListing(listingId)
         && resource.data.hostId == request.auth.uid
+        && request.resource.data.get('isDemoRecord', null) == resource.data.get('isDemoRecord', null)
         && safeListingPrivate(request.resource.data, request.auth.uid);
       allow delete: if false;
     }
@@ -954,6 +977,14 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /bookingEvents/{eventId} {
+      allow get, list: if isOwner()
+        || (emailVerified()
+          && (resource.data.guestId == request.auth.uid
+            || resource.data.hostId == request.auth.uid));
+      allow create, update, delete: if false;
+    }
+
     match /bookingPrivate/{bookingId} {
       allow get: if approvedBookingParticipant(bookingId);
       allow list: if false;
@@ -972,14 +1003,14 @@ service cloud.firestore {
 
     match /conversations/{conversationId} {
       allow get, list: if isOwner()
-        || (signedIn()
+        || (emailVerified()
           && (resource.data.guestId == request.auth.uid
             || resource.data.hostId == request.auth.uid));
       allow create, update, delete: if false;
 
       match /messages/{messageId} {
         allow get, list: if isOwner()
-          || (signedIn()
+          || (emailVerified()
             && exists(/databases/$(database)/documents/conversations/$(conversationId))
             && (get(/databases/$(database)/documents/conversations/$(conversationId)).data.guestId == request.auth.uid
               || get(/databases/$(database)/documents/conversations/$(conversationId)).data.hostId == request.auth.uid));
@@ -1184,7 +1215,7 @@ service cloud.firestore {
     }
 
     match /hostOpportunities/{docId} {
-      allow create: if signedIn()
+      allow create: if emailVerified()
         && !request.resource.data.keys().hasAny(['requestId', 'hostId', 'requesterId'])
         && safeGenericOpportunity(request.resource.data);
       allow read: if isOwner()

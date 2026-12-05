@@ -12,9 +12,11 @@ let file;
 let path;
 const bytes = new Uint8Array([82, 73, 70, 70]);
 let env;
-function storage(uid) { return (uid ? env.authenticatedContext(uid) : env.unauthenticatedContext()).storage(); }
-function upload(uid, target = path, data = bytes, metadata = { contentType: "image/webp" }) {
-  return uploadBytes(ref(storage(uid), target), data, metadata);
+function storage(uid, emailVerified = true) {
+  return (uid ? env.authenticatedContext(uid, { email_verified: emailVerified }) : env.unauthenticatedContext()).storage();
+}
+function upload(uid, target = path, data = bytes, metadata = { contentType: "image/webp" }, emailVerified = true) {
+  return uploadBytes(ref(storage(uid, emailVerified), target), data, metadata);
 }
 async function seed(data = {}) {
   await env.withSecurityRulesDisabled(async context => {
@@ -48,6 +50,11 @@ test("other user, anonymous, forged owner path, and missing listing denied", asy
   await assertFails(upload("owner", path.replace("/listing/", "/missing/")));
   await assertFails(upload("owner", `unrelated/${file}`));
 });
+test("unverified listing owner cannot upload or delete listing photos", async () => {
+  await assertFails(upload("owner", path, bytes, { contentType: "image/webp" }, false));
+  await assertSucceeds(upload("owner"));
+  await assertFails(deleteObject(ref(storage("owner", false), path)));
+});
 test("size, type, filename, nested path and metadata checks enforced", async () => {
   await assertFails(upload("owner", path, new Uint8Array(5 * 1024 * 1024 + 1)));
   await assertFails(upload("owner", path, new Uint8Array(0)));
@@ -79,7 +86,9 @@ test("Firestore immutable ownership remains enforced", async () => {
 });
 test("typed accommodation reuses owner photo uploads and reference-safe cleanup", async () => {
   const ownerDb = env.authenticatedContext("owner", { email_verified: true }).firestore();
-  const listingRef = doc(ownerDb, "listings/listing");
+  const listingId = "typed-listing";
+  path = `listingPhotos/owner/${listingId}/${file}`;
+  const listingRef = doc(ownerDb, `listings/${listingId}`);
   await assertSucceeds(setDoc(listingRef, {
     hostId: "owner", publicPrivacyVersion: 1, listingType: "cabin", title: "Demo cabin", city: "Austin", state: "TX",
     description: "Local emulator fixture only", price: 90, pricingType: "Night", stayAmenities: { wifi: "shared" },

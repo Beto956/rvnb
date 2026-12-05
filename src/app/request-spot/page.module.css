@@ -354,6 +354,13 @@
   gap: 8px;
 }
 
+.fieldError {
+  margin: 0;
+  color: #ffb4a9;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
 .label {
   font-size: 0.96rem;
   font-weight: 800;

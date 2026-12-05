@@ -17,7 +17,7 @@ export type HostBookingRequestData = {
   estimatedTotalCents?: number | null;
   estimateStatus?: string | null;
   refundableDepositCents?: number | null;
-  status: "pending" | "approved" | "declined" | "cancelled" | "other";
+  status: "pending" | "approved" | "declined" | "cancelled" | "completed" | "other";
   note: string;
 };
 
@@ -36,6 +36,7 @@ function statusChipClass(status: HostBookingRequestData["status"]) {
   if (status === "approved") return styles.statusApproved;
   if (status === "declined") return styles.statusDeclined;
   if (status === "cancelled") return styles.statusCancelled;
+  if (status === "completed") return styles.statusOther;
   return styles.statusOther;
 }
 

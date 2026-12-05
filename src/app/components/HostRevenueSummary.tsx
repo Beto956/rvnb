@@ -27,7 +27,7 @@ export default function HostRevenueSummary({ listings, bookings }: Props) {
       <div style={{ marginTop: 8 }}>
         <div className={styles.cardValue}>{formatMoney(lifetimeRevenue)}</div>
         <div className={styles.muted} style={{ marginTop: 6 }}>
-          Non-cancelled client estimates, not collected revenue. Totals awaiting host confirmation are excluded.
+          Approved and completed accommodation estimates, not collected payments. Pending, declined, cancelled, and host-confirmation totals are excluded.
         </div>
       </div>
 

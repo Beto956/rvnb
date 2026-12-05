@@ -307,7 +307,7 @@ function SearchPageClient({ params }: { params: URLSearchParams }) {
         if (active) setAvailabilityState({
           key: availabilityKey,
           loading: false,
-          error: "Availability checks are temporarily unavailable. Confirm dates with the host.",
+          error: "Availability checks exceeded the safe limit or are temporarily unavailable. Shorten the stay or narrow the search, then confirm dates with the host.",
           listings: byId,
         });
       }

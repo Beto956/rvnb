@@ -4,6 +4,8 @@ const { FieldValue } = require("firebase-admin/firestore");
 const { createNotification } = require("./notifications");
 
 const MESSAGE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MESSAGE_RATE_LIMIT_COUNT = 20;
+const MESSAGE_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const REPORT_REASONS = new Set(["harassment", "spam", "scam", "private_information", "other"]);
 
 class MessagingError extends Error {
@@ -221,6 +223,21 @@ async function verifiedConversationParticipants(db, transaction, conversationId,
   return participants;
 }
 
+async function assertMessageThreadWritable(db, transaction, conversation, bookingSnap) {
+  let booking = bookingSnap.exists ? bookingSnap.data() : null;
+  if (conversation.contextType === "spot_response"
+    && typeof conversation.bookingId === "string"
+    && conversation.bookingId.length > 0) {
+    const linkedBooking = await transaction.get(
+      db.collection("bookings").doc(documentId(conversation.bookingId, "Booking ID"))
+    );
+    booking = linkedBooking.exists ? linkedBooking.data() : null;
+  }
+  if (booking && ["declined", "cancelled"].includes(booking.status)) {
+    fail("failed-precondition", "This conversation is closed to new messages after the booking ends.");
+  }
+}
+
 async function sendMessage(db, auth, data) {
   const uid = actorId(auth);
   const conversationId = documentId(data?.conversationId, "Conversation ID");
@@ -233,13 +250,17 @@ async function sendMessage(db, auth, data) {
   const conversationRef = db.collection("conversations").doc(conversationId);
   const bookingRef = db.collection("bookings").doc(conversationId);
   const messageRef = conversationRef.collection("messages").doc(messageId);
+  const rateLimitId = createHash("sha256").update(uid).digest("hex");
+  const rateLimitRef = db.collection("messageRateLimits").doc(rateLimitId);
+  const requestAtMillis = Date.now();
   let duplicate = false;
 
   await db.runTransaction(async (transaction) => {
-    const [conversationSnap, bookingSnap, messageSnap] = await Promise.all([
+    const [conversationSnap, bookingSnap, messageSnap, rateLimitSnap] = await Promise.all([
       transaction.get(conversationRef),
       transaction.get(bookingRef),
       transaction.get(messageRef),
+      transaction.get(rateLimitRef),
     ]);
     if (!conversationSnap.exists) {
       fail("not-found", "This conversation is unavailable.");
@@ -256,6 +277,20 @@ async function sendMessage(db, auth, data) {
         return;
       }
       fail("already-exists", "This message ID has already been used.");
+    }
+
+    await assertMessageThreadWritable(db, transaction, conversation, bookingSnap);
+
+    const rateLimit = rateLimitSnap.exists ? rateLimitSnap.data() : {};
+    const withinWindow = Number.isSafeInteger(rateLimit.windowStartMillis)
+      && requestAtMillis >= rateLimit.windowStartMillis
+      && requestAtMillis - rateLimit.windowStartMillis < MESSAGE_RATE_LIMIT_WINDOW_MS;
+    const messageCount = withinWindow
+      && Number.isInteger(rateLimit.messageCount)
+      && rateLimit.messageCount >= 0
+      ? rateLimit.messageCount : 0;
+    if (messageCount >= MESSAGE_RATE_LIMIT_COUNT) {
+      fail("resource-exhausted", "Message limit reached. Wait a minute before sending more messages.");
     }
 
     const unreadCounts = conversation.unreadCounts && typeof conversation.unreadCounts === "object"
@@ -280,6 +315,11 @@ async function sendMessage(db, auth, data) {
       lastMessageText: body.slice(0, 120),
       lastMessageAt: FieldValue.serverTimestamp(),
       unreadCounts: { ...unreadCounts, [recipientId]: currentUnread + 1 },
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    transaction.set(rateLimitRef, {
+      windowStartMillis: withinWindow ? rateLimit.windowStartMillis : requestAtMillis,
+      messageCount: messageCount + 1,
       updatedAt: FieldValue.serverTimestamp(),
     });
   });

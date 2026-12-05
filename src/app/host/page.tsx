@@ -101,7 +101,7 @@ type BookingRow = {
   estimateStatus?: string | null;
   refundableDepositCents: number | null;
   note: string;
-  status: "pending" | "approved" | "declined" | "cancelled" | "other";
+  status: "pending" | "approved" | "declined" | "cancelled" | "completed" | "other";
 };
 
 function toListingRow(id: string, d: ListingDoc): ListingRow {
@@ -206,6 +206,8 @@ export default function HostPage() {
           ? "declined"
           : normalized === "cancelled"
           ? "cancelled"
+          : normalized === "completed"
+          ? "completed"
           : "other";
 
       return {
@@ -426,7 +428,7 @@ export default function HostPage() {
     return listings.map((l) => {
       const listingBookings = bookings.filter((b) => b.listingId === l.id);
       const upcomingBookingCount = listingBookings.filter(
-        (b) => b.status === "pending" || b.status === "approved"
+        (b) => b.status === "approved"
       ).length;
       const pendingBookingCount = listingBookings.filter((b) => b.status === "pending").length;
 

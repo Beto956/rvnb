@@ -20,26 +20,21 @@ import { amenityProjections, type StayAmenities } from "@/lib/stay-amenities";
 import { isValidMoneyAmount, validatePricingDetails, type PricingDetails } from "@/lib/pricing-estimate";
 import { EMPTY_RV_COMPATIBILITY, RV_TYPES, validateRvCompatibility, type RvCompatibility } from "@/lib/rv-compatibility";
 import { approximatePublicCoordinates } from "@/lib/location-privacy";
+import {
+  type GeocodeResult,
+} from "@/lib/listing-location-fields";
+
+export {
+  buildLocationFields,
+  buildPrivateLocationFields,
+  buildPublicLocationFields,
+  resolveLocationFields,
+  restoreManualLocation,
+} from "@/lib/listing-location-fields";
+export type { GeocodeResult } from "@/lib/listing-location-fields";
 
 export type Hookups = "Full" | "Partial" | "None";
 export type PricingType = "Night" | "Weekly" | "Monthly";
-
-export type GeocodeResult =
-  | {
-      ok: true;
-      address?: string;
-      formattedAddress?: string;
-      geocodeAddress?: string;
-      lat: number;
-      lng: number;
-      placeId?: string;
-    }
-  | {
-      ok: false;
-      status?: string;
-      error_message?: string;
-      address?: string;
-    };
 
 export async function geocodeCityState(
   city: string,
@@ -293,38 +288,6 @@ export function buildListingFields(values: ListingFormValues): Record<string, un
  * Location fields written when a location is known (manual pin wins over geocode).
  * Returns null when neither a manual pin nor a successful geocode is available.
  */
-export function buildLocationFields(
-  values: ListingFormValues,
-  geo: GeocodeResult | null
-): Extract<GeocodeResult, { ok: true }> | null {
-  if (values.manualLocationEnabled && values.manualLat !== null && values.manualLng !== null) {
-    return {
-      ok: true,
-      lat: values.manualLat,
-      lng: values.manualLng,
-      geocodeAddress: "MANUAL_PIN",
-      placeId: "",
-    };
-  }
-  if (geo && geo.ok === true) {
-    return {
-      ok: true,
-      lat: geo.lat,
-      lng: geo.lng,
-      placeId: geo.placeId ?? "",
-      geocodeAddress: (geo.formattedAddress ?? geo.address ?? "").toString(),
-    };
-  }
-  return null;
-}
-
-export function buildPublicLocationFields(
-  location: Extract<GeocodeResult, { ok: true }>
-): { lat: number; lng: number; locationPrecision: "coarse" } | null {
-  const coordinates = approximatePublicCoordinates(location.lat, location.lng);
-  return coordinates ? { ...coordinates, locationPrecision: "coarse" } : null;
-}
-
 /** Amenity fields stored as a single string on the listing doc. */
 export type AmenityField = "power" | "water" | "sewer" | "laundry";
 

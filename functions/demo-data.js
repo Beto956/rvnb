@@ -28,13 +28,15 @@ function parseLocalEndpoint(value, label) {
 
 function validateDemoEnvironment(env = process.env) {
   const configuredProject = env.GCLOUD_PROJECT || env.GOOGLE_CLOUD_PROJECT;
-  if ((configuredProject && configuredProject !== DEMO_PROJECT_ID)
-    || env.GOOGLE_APPLICATION_CREDENTIALS) {
-    throw new Error("Demo seeding is restricted to the local demo project without service-account credentials.");
+  const projectId = env.RVNB_DEMO_PROJECT_ID || configuredProject || DEMO_PROJECT_ID;
+  if (!/^demo-[a-z0-9][a-z0-9-]{0,48}$/.test(projectId)
+    || (configuredProject && configuredProject !== projectId)
+    || env.GOOGLE_APPLICATION_CREDENTIALS || env.FIREBASE_TOKEN || env.FIREBASE_CONFIG) {
+    throw new Error("Demo seeding requires a matching demo-prefixed local project without Firebase credentials.");
   }
   const auth = parseLocalEndpoint(env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099", "Auth Emulator");
   const firestore = parseLocalEndpoint(env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080", "Firestore Emulator");
-  return { projectId: DEMO_PROJECT_ID, auth, firestore };
+  return { projectId, auth, firestore };
 }
 
 function generateDemoPassword() {
@@ -465,7 +467,7 @@ async function run(command) {
     emulatorAvailable(endpoints.auth, "Auth Emulator"),
     emulatorAvailable(endpoints.firestore, "Firestore Emulator"),
   ]);
-  const app = admin.initializeApp({ projectId: DEMO_PROJECT_ID }, `rvnb-demo-${command}`);
+  const app = admin.initializeApp({ projectId: endpoints.projectId }, `rvnb-demo-${command}`);
   const db = admin.firestore(app);
   db.settings({ host: endpoints.firestore.endpoint, ssl: false });
   const auth = admin.auth(app);

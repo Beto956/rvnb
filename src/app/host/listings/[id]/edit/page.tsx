@@ -11,6 +11,7 @@ import { listingFieldEdits, listingType, readAccommodation } from "@/lib/listing
 import { normalizeStayAmenities } from "@/lib/stay-amenities";
 import { normalizePricingDetails } from "@/lib/pricing-estimate";
 import { normalizeRvCompatibility } from "@/lib/rv-compatibility";
+import { setPrivateListingDocument } from "@/lib/listing-location-fields";
 
 import HostGuard from "../../../../components/HostGuard";
 import HostListingForm, {
@@ -22,9 +23,11 @@ import HostListingForm, {
   PricingType,
   backLink,
   buildListingFields,
-  buildLocationFields,
+  buildPrivateLocationFields,
   buildPublicLocationFields,
   geocodeCityState,
+  restoreManualLocation,
+  resolveLocationFields,
   hero,
   heroSub,
   heroTitle,
@@ -52,6 +55,7 @@ type LoadState =
       legacyHints: Partial<Record<AmenityField, string>>;
       /** Sensitive legacy field still exists on the publicly readable listing document. */
       hasPublicLegacyAccessInstructions: boolean;
+      isDemoRecord: boolean;
     };
 
 type RawAmenities = { power: string; water: string; sewer: string; laundry: string };
@@ -126,13 +130,7 @@ function listingToFormValues(data: ListingDoc, privateData: ListingDoc = {}): Li
   const sewer = readString(data.sewer);
   const laundry = readString(data.laundry);
 
-  const privateLat = readNumber(privateData.exactLat);
-  const privateLng = readNumber(privateData.exactLng);
-  const hasPrivateCoordinates = privateLat !== null && privateLng !== null;
-  const lat = hasPrivateCoordinates ? privateLat : readNumber(data.lat);
-  const lng = hasPrivateCoordinates ? privateLng : readNumber(data.lng);
-  const geocodeAddress = readString(privateData.geocodeAddress) || readString(data.geocodeAddress);
-  const isManualPin = geocodeAddress === "MANUAL_PIN" && lat !== null && lng !== null;
+  const manualLocation = restoreManualLocation(data, privateData);
 
   return {
     listingType: listingType(data.listingType) ?? "",
@@ -174,9 +172,9 @@ function listingToFormValues(data: ListingDoc, privateData: ListingDoc = {}): Li
     bathrooms: data.bathrooms === true,
     showers: data.showers === true,
 
-    manualLocationEnabled: isManualPin,
-    manualLat: isManualPin ? lat : null,
-    manualLng: isManualPin ? lng : null,
+    manualLocationEnabled: manualLocation.manualLocationEnabled,
+    manualLat: manualLocation.manualLat,
+    manualLng: manualLocation.manualLng,
   };
 }
 
@@ -283,6 +281,7 @@ function EditListingContent() {
           rawAmenities,
           legacyHints: unrecognizedAmenities(rawAmenities),
           hasPublicLegacyAccessInstructions,
+          isDemoRecord: privateData.isDemoRecord === true,
         });
         if (hasPublicLegacyAccessInstructions) {
           setStatus("⚠️ This listing contains legacy arrival instructions in a publicly readable field. Saving is blocked until an owner-authorized audit and migration are completed.");
@@ -356,11 +355,12 @@ function EditListingContent() {
 
       let exactLocation = loadState.exactLocation;
       if (!locationUnchanged) {
-        let geo: GeocodeResult | null = null;
-        if (!values.manualLocationEnabled && c && s) {
-          geo = await geocodeCityState(c, s);
-        }
-        const resolvedLocation = buildLocationFields(values, geo);
+        const { location: resolvedLocation, geocode: geo } = await resolveLocationFields(
+          values,
+          c,
+          s,
+          geocodeCityState,
+        );
         if (resolvedLocation) {
           exactLocation = resolvedLocation;
         } else if (geo && geo.ok === false && geo.status === "ZERO_RESULTS") {
@@ -393,15 +393,16 @@ function EditListingContent() {
 
       const batch = writeBatch(db);
       batch.update(doc(db, "listings", listingId), updates);
-      batch.set(doc(db, "listingPrivate", listingId), {
+      setPrivateListingDocument(batch, doc(db, "listingPrivate", listingId), {
         hostId: userUid,
         accessInstructions: values.privateAccessInstructions.trim(),
-        ...(exactLocation ? {
-          exactLat: exactLocation.lat,
-          exactLng: exactLocation.lng,
-          geocodeAddress: exactLocation.geocodeAddress ?? exactLocation.address ?? "",
-          placeId: exactLocation.placeId ?? "",
-        } : {}),
+        ...(loadState.kind === "ready" && loadState.isDemoRecord ? { isDemoRecord: true } : {}),
+        ...(exactLocation ? buildPrivateLocationFields(exactLocation) : {
+          exactLat: deleteField(),
+          exactLng: deleteField(),
+          geocodeAddress: deleteField(),
+          placeId: deleteField(),
+        }),
         updatedAt: serverTimestamp(),
       });
       await batch.commit();

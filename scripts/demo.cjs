@@ -8,12 +8,28 @@ const net = require("node:net");
 const path = require("node:path");
 
 const root = path.resolve(__dirname, "..");
-const projectId = "demo-rvnb-local";
-const dataDirectory = path.join(root, ".firebase-demo");
+const defaultProjectId = "demo-rvnb-local";
 const firebaseCli = require.resolve("firebase-tools/lib/bin/firebase");
 const nextCli = require.resolve("next/dist/bin/next");
 
-function demoEnvironment(source = process.env) {
+function resolveProjectId(source = process.env) {
+  const projectId = source.RVNB_DEMO_PROJECT_ID || defaultProjectId;
+  if (!/^demo-[a-z0-9][a-z0-9-]{0,48}$/.test(projectId)) {
+    throw new Error("RVNB_DEMO_PROJECT_ID must be a demo-prefixed project ID.");
+  }
+  return projectId;
+}
+
+function demoDataDirectory(projectId) {
+  if (!/^demo-[a-z0-9][a-z0-9-]{0,48}$/.test(projectId)) {
+    throw new Error("Demo snapshot paths require a demo-prefixed project ID.");
+  }
+  const directory = projectId === defaultProjectId ? ".firebase-demo" : `.firebase-demo-${projectId}`;
+  return path.join(root, directory);
+}
+
+function demoEnvironment(source = process.env, projectId = resolveProjectId(source)) {
+  projectId = resolveProjectId({ RVNB_DEMO_PROJECT_ID: projectId });
   const env = {
     ...source,
     NODE_ENV: "development",
@@ -23,7 +39,7 @@ function demoEnvironment(source = process.env) {
     NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: "localhost",
     NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: `${projectId}.appspot.com`,
     NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: "123456789",
-    NEXT_PUBLIC_FIREBASE_APP_ID: "demo-rvnb-local",
+    NEXT_PUBLIC_FIREBASE_APP_ID: projectId,
     NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: "",
     GOOGLE_GEOCODING_API_KEY: "",
     GCLOUD_PROJECT: projectId,
@@ -43,9 +59,9 @@ function demoEnvironment(source = process.env) {
   return env;
 }
 
-function run(cli, args) {
+function run(cli, args, projectId) {
   return spawn(process.execPath, [cli, ...args], {
-    cwd: root, env: demoEnvironment(), stdio: "inherit",
+    cwd: root, env: demoEnvironment(process.env, projectId), stdio: "inherit",
   });
 }
 
@@ -89,13 +105,13 @@ async function waitForEmulators() {
   throw new Error("Local demo emulators did not become ready within 120 attempts.");
 }
 
-async function exportSnapshot() {
+async function exportSnapshot(projectId, dataDirectory) {
   const identity = await fetch("http://127.0.0.1:4400/", {
     signal: AbortSignal.timeout(2000),
   });
   const locator = JSON.parse(readFileSync(path.join(os.tmpdir(), `hub-${projectId}.json`), "utf8"));
   if (!identity.ok || (await identity.json()).pid !== locator.pid) {
-    throw new Error("The local Emulator Hub does not belong to demo-rvnb-local. Export refused.");
+    throw new Error(`The local Emulator Hub does not belong to ${projectId}. Export refused.`);
   }
   const response = await fetch("http://127.0.0.1:4400/_admin/export", {
     method: "POST",
@@ -104,14 +120,16 @@ async function exportSnapshot() {
     signal: AbortSignal.timeout(60000),
   });
   if (!response.ok) throw new Error(`Demo snapshot export failed: ${await response.text()}`);
-  console.log("[RVNB DEMO] Auth, Firestore, and Storage snapshot saved to .firebase-demo.");
+  console.log(`[RVNB DEMO] Auth, Firestore, and Storage snapshot saved to ${path.basename(dataDirectory)}.`);
 }
 
 async function main(mode) {
+  const projectId = resolveProjectId();
+  const dataDirectory = demoDataDirectory(projectId);
   const common = ["--project", projectId, "--config", "firebase.demo.json"];
   if (mode === "export") {
     await waitForEmulators();
-    await exportSnapshot();
+    await exportSnapshot(projectId, dataDirectory);
     return;
   }
   if (mode !== undefined) throw new Error(`Unknown demo command: ${mode}`);
@@ -126,7 +144,7 @@ async function main(mode) {
   } else {
     console.log("[RVNB DEMO] No snapshot yet. Run npm run demo:seed, then npm run demo:export.");
   }
-  const emulators = run(firebaseCli, args);
+  const emulators = run(firebaseCli, args, projectId);
   let web;
   let snapshotTimer;
   let exporting = false;
@@ -145,13 +163,13 @@ async function main(mode) {
       waitForEmulators(),
       completed(emulators).then(() => { throw new Error("Emulators exited before startup."); }),
     ]);
-    web = run(nextCli, ["dev", "--hostname", "127.0.0.1", "--port", "3000"]);
+    web = run(nextCli, ["dev", "--hostname", "127.0.0.1", "--port", "3000"], projectId);
     console.log("[RVNB DEMO] Synthetic data only: http://localhost:3000 (no Maps keys).");
     snapshotTimer = setInterval(async () => {
       if (exporting) return;
       exporting = true;
       try {
-        await exportSnapshot();
+        await exportSnapshot(projectId, dataDirectory);
       } catch (error) {
         console.error(`[RVNB DEMO] Automatic snapshot failed: ${error.message}. Run npm run demo:export before stopping.`);
       } finally {
@@ -171,4 +189,9 @@ if (require.main === module) {
   });
 }
 
-module.exports = { demoEnvironment, assertPortFree };
+module.exports = {
+  assertPortFree,
+  demoDataDirectory,
+  demoEnvironment,
+  resolveProjectId,
+};

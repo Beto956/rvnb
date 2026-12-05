@@ -55,6 +55,7 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
   const [availabilityError, setAvailabilityError] = useState("");
   const [requestedResourceId, setRequestedResourceId] = useState("");
   const locked = useRef(false);
+  const pendingInquiryRef = useRef<{ fingerprint: string; bookingId: string } | null>(null);
   const accommodationMode = isAccommodation(listingType);
   const maximumGuests = capacity({ accommodation });
   const offeredBookingType = listingType ? inquiryBookingType(listingType) : bookingType;
@@ -113,7 +114,7 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
       if (active) setAvailability(results[0] ?? null);
     }).catch((error: unknown) => {
       console.error("[RVNB] Booking availability check failed", error);
-      if (active) setAvailabilityError("Availability could not be checked. Retry before sending this inquiry.");
+      if (active) setAvailabilityError("Availability could not be checked within the safe limit or due to a temporary issue. Try a shorter stay or confirm dates with the host.");
     }).finally(() => {
       if (active) setAvailabilityLoading(false);
     });
@@ -226,7 +227,7 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
           setAvailability(freshAvailability);
         } catch (error) {
           console.error("[RVNB] Booking availability refresh failed", error);
-          setMessage("Availability could not be checked. Please retry before sending this inquiry.");
+          setMessage("Availability could not be checked within the safe limit or due to a temporary issue. Try a shorter stay or confirm dates with the host.");
           return;
         }
         if (freshAvailability.status === "unavailable") {
@@ -240,8 +241,7 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
       }
 
       // Pending inquiries do not reserve dates; host approval is authoritative.
-      await createBookingInquiry({
-        bookingId: doc(collection(db, "bookings")).id,
+      const inquiry = {
         listingId,
         checkIn,
         checkOut,
@@ -252,8 +252,18 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
         petCount,
         additionalVehicleCount,
         note: cleanNote || "",
+      };
+      const fingerprint = JSON.stringify([user.uid, inquiry]);
+      const retry = pendingInquiryRef.current?.fingerprint === fingerprint
+        ? pendingInquiryRef.current
+        : { fingerprint, bookingId: doc(collection(db, "bookings")).id };
+      pendingInquiryRef.current = retry;
+      await createBookingInquiry({
+        bookingId: retry.bookingId,
+        ...inquiry,
       });
 
+      pendingInquiryRef.current = null;
       setMessage("✅ Date inquiry sent. The host must approve it before the stay is confirmed.");
       setCheckIn("");
       setCheckOut("");

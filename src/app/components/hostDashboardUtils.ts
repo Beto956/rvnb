@@ -8,6 +8,7 @@ export type HostAnalyticsBookingStatus =
   | "approved"
   | "declined"
   | "cancelled"
+  | "completed"
   | "requested"
   | "confirmed"
   | "other";
@@ -21,6 +22,7 @@ export type HostAnalyticsBooking = {
   nights: number;
   estimatedTotal: number | null;
   estimatedTotalCents?: number | null;
+  estimateStatus?: string | null;
   status: HostAnalyticsBookingStatus;
   // Safe display label only — never a fabricated name (see host/page.tsx guestLabel logic).
   guestLabel?: string;
@@ -171,7 +173,7 @@ export function getUpcomingBookings(
   now: Date = new Date()
 ): HostAnalyticsBooking[] {
   return [...bookings]
-    .filter((b) => b.status !== "cancelled")
+    .filter((b) => b.status === "approved" || b.status === "confirmed")
     .filter((b) => isUpcomingBooking(b, now))
     .sort((a, b) => {
       const aTime = parseYmd(a.checkIn)?.getTime() ?? 0;
@@ -192,9 +194,14 @@ function estimatedTotalCents(booking: HostAnalyticsBooking): number {
   return Number.isSafeInteger(cents) ? cents : 0;
 }
 
+function isRevenueEligible(booking: HostAnalyticsBooking): boolean {
+  return (booking.status === "approved" || booking.status === "confirmed" || booking.status === "completed")
+    && booking.estimateStatus !== "host_confirmation_required";
+}
+
 export function getLifetimeRevenue(bookings: HostAnalyticsBooking[]): number {
   const cents = bookings
-    .filter((b) => b.status !== "cancelled")
+    .filter(isRevenueEligible)
     .reduce((sum, b) => sum + estimatedTotalCents(b), 0);
   return cents / 100;
 }
@@ -207,7 +214,7 @@ export function getRevenueLast30Days(
   const windowEnd = endOfDay(now);
 
   const cents = bookings
-    .filter((b) => b.status !== "cancelled")
+    .filter(isRevenueEligible)
     .reduce((sum, b) => {
       const start = parseYmd(b.checkIn);
       if (!start) return sum;
@@ -230,7 +237,7 @@ export function getRevenueThisMonth(
   const monthEnd = endOfDay(now);
 
   const cents = bookings
-    .filter((b) => b.status !== "cancelled")
+    .filter(isRevenueEligible)
     .reduce((sum, b) => {
       const start = parseYmd(b.checkIn);
       if (!start) return sum;
@@ -251,7 +258,7 @@ export function getMonthlyRevenueBreakdown(
   const buckets = new Map<string, number>();
 
   bookings
-    .filter((b) => b.status !== "cancelled")
+    .filter(isRevenueEligible)
     .forEach((b) => {
       const start = parseYmd(b.checkIn);
       if (!start) return;
@@ -277,7 +284,7 @@ export function getRevenuePerListing(
   const byListing = new Map<string, number>();
 
   bookings
-    .filter((b) => b.status !== "cancelled")
+    .filter(isRevenueEligible)
     .forEach((b) => {
       const current = byListing.get(b.listingId) ?? 0;
       byListing.set(
@@ -316,7 +323,7 @@ export function getOccupancyStats(
   });
 
   bookings
-    .filter((b) => b.status !== "cancelled")
+    .filter((b) => b.status === "approved" || b.status === "confirmed" || b.status === "completed")
     .forEach((b) => {
       const start = parseYmd(b.checkIn);
       const end = parseYmd(b.checkOut);
@@ -449,7 +456,8 @@ export function buildBookingsByDayAndListing(
   const byDay = new Map<string, Map<string, HostAnalyticsBooking>>();
 
   bookings
-    .filter((b) => b.status === "approved" || b.status === "pending")
+    .filter((b) => b.status === "approved" || b.status === "confirmed"
+      || b.status === "completed" || b.status === "pending")
     .forEach((b) => {
       const start = parseYmd(b.checkIn);
       const end = parseYmd(b.checkOut);
@@ -467,7 +475,10 @@ export function buildBookingsByDayAndListing(
         }
 
         const existing = dayMap.get(b.listingId);
-        if (!existing || (existing.status !== "approved" && b.status === "approved")) {
+        const existingBlocks = existing?.status === "approved"
+          || existing?.status === "confirmed" || existing?.status === "completed";
+        const nextBlocks = b.status === "approved" || b.status === "confirmed" || b.status === "completed";
+        if (!existing || (!existingBlocks && nextBlocks)) {
           dayMap.set(b.listingId, b);
         }
 
@@ -504,7 +515,8 @@ export function computeDaySummary(
     if (meta?.blocked) {
       status = "blocked";
       blockedCount += 1;
-    } else if (booking?.status === "approved") {
+    } else if (booking?.status === "approved"
+      || booking?.status === "confirmed" || booking?.status === "completed") {
       status = "booked";
       bookedCount += 1;
     } else if (booking?.status === "pending") {

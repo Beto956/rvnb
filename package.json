@@ -7,9 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:unit": "node --test access-control.test.js booking-cancellation-ui.test.js community.test.js functions/demo-data.test.js host-growth.test.js info-pages.test.js listing-photos.test.js listing-ratings.test.js navigation-entrypoints.test.js owner-dashboard.test.js pricing-estimate.test.js rv-compatibility.test.js transport.test.js unique-stays.test.js",
+    "test:unit": "node --test access-control.test.js booking-cancellation-ui.test.js community.test.js functions/demo-data.test.js functions/inventory-cost.test.js geocode-auth.test.js host-dashboard-metrics.test.js host-growth.test.js host-listing-location.test.js info-pages.test.js listing-photos.test.js listing-ratings.test.js navigation-entrypoints.test.js owner-dashboard.test.js pricing-estimate.test.js request-spot-draft.test.js rv-compatibility.test.js transport.test.js unique-stays.test.js",
     "test:auth": "firebase emulators:exec --only auth --project demo-rvnb-auth-test \"node --test auth-emulator.test.js\"",
     "test:rules": "firebase emulators:exec --only firestore --project demo-rvnb-rules-test \"node --test firestore.rules.test.js\"",
+    "test:emulator": "firebase emulators:exec --only firestore --project demo-rvnb-rules-test \"node --test --test-concurrency=1 host-growth.test.js listing-ratings.test.js unique-stays.test.js\"",
     "test:rules:storage": "firebase emulators:exec --only firestore,storage --project demo-rvnb-listing-photos \"node --test storage.rules.test.js\"",
     "test:functions": "firebase emulators:exec --only auth,firestore,functions --project demo-rvnb-functions-test \"node --test functions/functions-emulator.test.js\"",
     "emulators:demo": "firebase emulators:start --only auth,firestore,storage --project demo-rvnb-local",
@@ -19,6 +20,7 @@
     "demo:start": "node scripts/demo.cjs",
     "demo:export": "node scripts/demo.cjs export",
     "test:demo": "node --test scripts/demo.test.cjs",
+    "test:regression": "npm run test:unit && npm run test:emulator && npm run test:auth && npm run test:rules && npm run test:rules:storage && npm run test:functions && npm run test:demo",
     "demo:clean": "node functions/demo-data.js clean"
   },
   "dependencies": {

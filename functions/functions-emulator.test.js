@@ -1,7 +1,10 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const assert = require("node:assert/strict");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
+const { readFileSync } = require("node:fs");
 const test = require("node:test");
+const ts = require("typescript");
+const vm = require("node:vm");
 const admin = require("firebase-admin");
 const { initializeTestEnvironment } = require("@firebase/rules-unit-testing");
 const { initializeApp, deleteApp } = require("firebase/app");
@@ -20,6 +23,16 @@ const { doc, getDoc, setDoc, Timestamp } = require("firebase/firestore");
 const { connectFunctionsEmulator, getFunctions, httpsCallable } = require("firebase/functions");
 const inventoryCore = require("./inventory");
 const { notificationIdFor } = require("./notifications");
+
+const requestDraftHelpers = (() => {
+  const loaded = {};
+  const compiled = ts.transpileModule(
+    readFileSync("src/lib/request-spot-draft.ts", "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } },
+  ).outputText;
+  vm.runInNewContext(compiled, { exports: loaded });
+  return loaded;
+})();
 
 const projectId = "demo-rvnb-functions-test";
 const password = randomUUID();
@@ -109,6 +122,10 @@ function draftRequest(requesterId = users.traveler.uid) {
       petsTraveling: false,
     },
   };
+}
+
+function bookingEventId(bookingId, status) {
+  return createHash("sha256").update(`${bookingId}:${status}`).digest("hex");
 }
 
 function privateFields(overrides = {}) {
@@ -391,6 +408,96 @@ test("trusted draft saves validate complex multi-RV data and protect ownership a
   assert.equal(source.additionalRvs.length, 19);
 });
 
+test("legacy Request a Spot drafts retain RV data through untouched, repeated, and selective trusted saves", async () => {
+  const id = "legacy-rv-roundtrip";
+  const legacy = {
+    ...draftRequest(),
+    city: "Midland",
+    locationText: "",
+    primaryRv: {
+      rigType: "Class B",
+      rigLength: 37,
+      hookupsPreference: "30A, water and sewer",
+      pullThroughPreference: "Back-in only",
+      laundryNeed: "Coin laundry",
+      petsTraveling: "Yes",
+    },
+    hookupsNeeded: "Legacy water and electric requirements",
+    moreThanOneRv: false,
+    additionalRvs: [
+      { rigType: "Travel Trailer", rigLength: 29, hookupsPreference: "Water only" },
+      { rigType: "Toy Hauler", rigLength: "40", laundryNeed: "Laundry provided" },
+    ],
+    rvDetails: "Legacy custom RV compatibility details.",
+  };
+  const legacyDraft = Object.fromEntries(
+    Object.entries(legacy).filter(([field]) => field !== "createdAt" && field !== "updatedAt")
+  );
+  await seed(`spotRequests/${id}`, legacy);
+  await signIn(users.traveler);
+  const save = httpsCallable(functions, "saveSpotRequestDraft");
+
+  const primaryRv = requestDraftHelpers.mergeUneditedRvProfile(
+    legacy.primaryRv,
+    {
+      rigType: "Class B",
+      rigLength: requestDraftHelpers.readDraftText(legacy.primaryRv.rigLength),
+      hookupsPreference: legacy.primaryRv.hookupsPreference,
+      pullThroughPreference: legacy.primaryRv.pullThroughPreference,
+      laundryNeed: legacy.primaryRv.laundryNeed,
+      petsTraveling: true,
+    },
+    new Set(),
+  );
+  const additionalRvs = legacy.additionalRvs.map((profile) =>
+    requestDraftHelpers.mergeUneditedRvProfile(profile, {
+      ...profile,
+      rigLength: requestDraftHelpers.readDraftText(profile.rigLength),
+    }, new Set())
+  );
+  const draft = {
+    ...legacyDraft,
+    locationText: legacy.locationText || legacy.city,
+    city: "",
+    primaryRv,
+    moreThanOneRv: true,
+    additionalRvs,
+  };
+
+  await save({ requestId: id, draft });
+  await save({ requestId: id, draft });
+  let stored = await read(`spotRequests/${id}`);
+  assert.equal(stored.primaryRv.rigLength, 37);
+  assert.equal(stored.primaryRv.hookupsPreference, "30A, water and sewer");
+  assert.equal(stored.hookupsNeeded, "Legacy water and electric requirements");
+  assert.equal(stored.locationText, "Midland");
+  assert.equal(stored.city, "");
+  assert.equal(stored.moreThanOneRv, true);
+  assert.equal(stored.additionalRvs.length, 2);
+  assert.equal(stored.additionalRvs[0].rigLength, 29);
+  assert.equal(stored.additionalRvs[1].laundryNeed, "Laundry provided");
+  assert.equal(stored.rvDetails, "Legacy custom RV compatibility details.");
+
+  const editedPrimary = requestDraftHelpers.mergeUneditedRvProfile(
+    stored.primaryRv,
+    { ...stored.primaryRv, hookupsPreference: "Full Hookups" },
+    new Set(["hookupsPreference"]),
+  );
+  const editedDraft = {
+    ...draft,
+    primaryRv: editedPrimary,
+    hookupsNeeded: "Full",
+    rvDetails: "Class B • 37 ft • Full Hookups",
+  };
+  await save({ requestId: id, draft: editedDraft });
+  stored = await read(`spotRequests/${id}`);
+  assert.equal(stored.primaryRv.hookupsPreference, "Full Hookups");
+  assert.equal(stored.primaryRv.rigLength, 37);
+  assert.equal(stored.primaryRv.pullThroughPreference, "Back-in only");
+  assert.equal(stored.additionalRvs[0].rigLength, 29);
+  assert.equal(stored.additionalRvs[1].laundryNeed, "Laundry provided");
+});
+
 test("booking inquiries and declines create private, idempotent recipient notifications", async () => {
   await seed("listings/notification-listing", {
     hostId: users.host.uid,
@@ -423,12 +530,28 @@ test("booking inquiries and declines create private, idempotent recipient notifi
   assert.equal(first.data.bookingId, inquiry.bookingId);
   const booking = await read(`bookings/${inquiry.bookingId}`);
   assert.equal(booking.status, "pending");
+  const pendingEvent = await read(`bookingEvents/${bookingEventId(inquiry.bookingId, "pending")}`);
+  assert.equal(pendingEvent.previousStatus, null);
+  assert.equal(pendingEvent.status, "pending");
+  assert.equal(pendingEvent.actorId, users.traveler.uid);
+  assert.equal(pendingEvent.actorRole, "traveler");
+  assert.equal(pendingEvent.guestId, users.traveler.uid);
+  assert.equal(pendingEvent.hostId, users.host.uid);
+  assert.ok(pendingEvent.createdAt instanceof Timestamp);
   assert.equal(booking.estimatedTotal, 200);
   assert.equal(booking.estimatedTotalCents, 20000);
+  assert.equal(booking.priceSnapshot.rate, 100);
+  assert.equal(booking.priceSnapshot.unit, "Night");
+  assert.equal(booking.priceSnapshot.currency, "USD");
+  assert.ok(booking.priceSnapshot.quotedAt instanceof Timestamp);
   assert.equal(booking.pricingBreakdownCents.baseRent, 20000);
   const hostNotificationId = notificationIdFor(users.host.uid, `booking-requested:${inquiry.bookingId}`);
   assert.equal((await read(`notifications/${hostNotificationId}`)).type, "booking_requested");
   assert.equal((await create(inquiry)).data.duplicate, true);
+  assert.equal(
+    (await read(`bookingEvents/${bookingEventId(inquiry.bookingId, "pending")}`)).status,
+    "pending"
+  );
   assert.equal((await read(`notifications/${hostNotificationId}`)).readAt, null);
 
   await seed("listings/priced-listing", {
@@ -490,6 +613,9 @@ test("booking inquiries and declines create private, idempotent recipient notifi
     assert.equal(partialPeriodBooking.estimatedTotal, null);
     assert.equal(partialPeriodBooking.estimatedTotalCents, null);
     assert.equal(partialPeriodBooking.estimateStatus, "host_confirmation_required");
+    assert.equal(partialPeriodBooking.priceSnapshot.rate, price);
+    assert.equal(partialPeriodBooking.priceSnapshot.unit, period);
+    assert.equal(partialPeriodBooking.priceSnapshot.currency, "USD");
   }
   await assert.rejects(
     () => create({ ...pricedRequest, bookingId: "invalid-pet-count", petCount: 11 }),
@@ -512,6 +638,11 @@ test("booking inquiries and declines create private, idempotent recipient notifi
   const decline = httpsCallable(functions, "declineBooking");
   await decline({ bookingId: inquiry.bookingId });
   assert.equal((await read(`bookings/${inquiry.bookingId}`)).status, "declined");
+  const declinedEvent = await read(`bookingEvents/${bookingEventId(inquiry.bookingId, "declined")}`);
+  assert.equal(declinedEvent.previousStatus, "pending");
+  assert.equal(declinedEvent.status, "declined");
+  assert.equal(declinedEvent.actorId, users.host.uid);
+  assert.equal(declinedEvent.actorRole, "host");
   const travelerNotificationId = notificationIdFor(users.traveler.uid, `booking-declined:${inquiry.bookingId}`);
   assert.equal((await read(`notifications/${travelerNotificationId}`)).type, "booking_declined");
   await assert.rejects(
@@ -523,6 +654,40 @@ test("booking inquiries and declines create private, idempotent recipient notifi
     () => decline({ bookingId: inquiry.bookingId }),
     (error) => error.code === "functions/permission-denied"
   );
+});
+
+test("booking inquiry bursts are rate-limited without partial writes and retries stay idempotent", async () => {
+  await seed("listings/inquiry-rate-limit", {
+    hostId: users.host.uid,
+    title: "Inquiry rate-limit test",
+    listingType: "rv_space",
+    price: 100,
+    pricingType: "Night",
+  });
+  await signIn(users.traveler);
+  const create = httpsCallable(functions, "createBookingInquiry");
+  const input = (index) => ({
+    bookingId: `rate-limited-inquiry-${index}`,
+    listingId: "inquiry-rate-limit",
+    checkIn: "2099-06-01",
+    checkOut: "2099-06-02",
+    bookingType: "RV",
+    listingType: "rv_space",
+    note: "",
+  });
+  for (let index = 0; index < 10; index += 1) {
+    assert.equal((await create(input(index))).data.duplicate, false);
+  }
+  await assert.rejects(
+    () => create(input(10)),
+    (error) => error.code === "functions/resource-exhausted"
+  );
+  assert.equal(await read("bookings/rate-limited-inquiry-10"), undefined);
+  assert.equal(
+    await read(`notifications/${notificationIdFor(users.host.uid, "booking-requested:rate-limited-inquiry-10")}`),
+    undefined
+  );
+  assert.equal((await create(input(0))).data.duplicate, true);
 });
 
 test("only the requester can finalize; invalid or unsynchronized RV child profiles block publication", async () => {
@@ -691,6 +856,13 @@ test("accepted linked response atomically creates a pending booking inquiry and 
   assert.equal(booking.checkIn, "2027-01-10");
   assert.equal(booking.checkOut, "2027-01-12");
   assert.equal(booking.inventoryReservation, undefined);
+  assert.equal(booking.priceSnapshot.rate, 85);
+  assert.equal(booking.priceSnapshot.unit, "Night");
+  assert.equal(booking.priceSnapshot.currency, "USD");
+  assert.ok(booking.priceSnapshot.quotedAt instanceof Timestamp);
+  const pendingEvent = await read(`bookingEvents/${bookingEventId(first.data.bookingId, "pending")}`);
+  assert.equal(pendingEvent.actorId, users.traveler.uid);
+  assert.equal(pendingEvent.status, "pending");
   assert.equal((await read(`hostOpportunities/${responseId}`)).responseStatus, "accepted");
   assert.equal((await read("spotRequests/convert-1")).status, "closed");
   assert.equal((await read("spotRequestPublic/convert-1")).status, "closed");
@@ -791,6 +963,65 @@ test("marketplace messaging enforces booking participants, unread counts, duplic
   });
   assert.equal(duplicateReport.data.duplicate, true);
   assert.equal((await read(`messageReports/${submitted.data.reportId}`)).status, "new");
+
+  for (const status of ["declined", "cancelled"]) {
+    const closedBookingId = `message-${status}-booking`;
+    await seed(`bookings/${closedBookingId}`, {
+      listingId: "message-listing",
+      guestId: users.traveler.uid,
+      hostId: users.host.uid,
+      status,
+    });
+    await signIn(users.traveler);
+    await open({ bookingId: closedBookingId });
+    const closedMessageId = randomUUID();
+    await assert.rejects(
+      () => send({
+        conversationId: closedBookingId,
+        messageId: closedMessageId,
+        body: "This thread should be read-only.",
+      }),
+      (error) => error.code === "functions/failed-precondition"
+    );
+    assert.equal(
+      await read(`conversations/${closedBookingId}/messages/${closedMessageId}`),
+      undefined
+    );
+  }
+});
+
+test("marketplace message bursts are rate-limited without partial writes", async () => {
+  const traveler = await createVerifiedUser(`message-burst-${randomUUID()}@example.test`);
+  const conversationId = "message-burst-booking";
+  await seed(`bookings/${conversationId}`, {
+    listingId: "message-listing",
+    guestId: traveler.uid,
+    hostId: users.host.uid,
+    checkIn: "2027-01-10",
+    checkOut: "2027-01-12",
+    status: "pending",
+  });
+  await signIn(traveler);
+  const open = httpsCallable(functions, "getOrCreateConversation");
+  await open({ bookingId: conversationId });
+  const send = httpsCallable(functions, "sendMessage");
+  const results = [];
+  for (let start = 0; start < 30; start += 5) {
+    results.push(...await Promise.allSettled(Array.from({ length: 5 }, () => send({
+      conversationId,
+      messageId: randomUUID(),
+      body: "Burst test message.",
+    }))));
+  }
+  const accepted = results.filter((result) => result.status === "fulfilled");
+  const rejected = results.filter((result) => result.status === "rejected");
+  assert.equal(accepted.length, 20);
+  assert.equal(rejected.length, 10);
+  assert.ok(rejected.every((result) => result.reason.code === "functions/resource-exhausted"));
+  const messages = await admin.firestore(adminApp)
+    .collection("conversations").doc(conversationId).collection("messages").get();
+  assert.equal(messages.size, 20);
+  assert.equal((await read(`conversations/${conversationId}`)).unreadCounts[users.host.uid], 20);
 });
 
 test("Request a Spot response conversations are available only to the request participants before booking", async () => {
@@ -937,7 +1168,11 @@ test("availability respects host blocks, checkout-exclusive stays, and cancellat
     (error) => error.code === "functions/failed-precondition"
   );
   const approve = httpsCallable(functions, "approveBooking");
-  await approve({ bookingId: "checkout-exclusive" });
+  assert.equal((await approve({ bookingId: "checkout-exclusive" })).data.duplicate, false);
+  const approvedEvent = await read(`bookingEvents/${bookingEventId("checkout-exclusive", "approved")}`);
+  assert.equal(approvedEvent.previousStatus, "pending");
+  assert.equal(approvedEvent.status, "approved");
+  assert.equal(approvedEvent.actorId, users.host.uid);
   assert.equal(
     (await read("bookingPrivate/checkout-exclusive")).accessInstructions,
     "Use gate code 4821."
@@ -949,6 +1184,8 @@ test("availability respects host blocks, checkout-exclusive stays, and cancellat
     "booking-approved:checkout-exclusive"
   );
   assert.equal((await read(`notifications/${approvalNotificationId}`)).type, "booking_approved");
+  assert.equal((await approve({ bookingId: "checkout-exclusive" })).data.duplicate, true);
+  assert.equal((await read("inventoryDays/space-a__2099-01-10")).reservedCount, 1);
 
   await seed("listingPrivate/availability-listing", {
     hostId: users.host.uid,
@@ -996,17 +1233,28 @@ test("availability respects host blocks, checkout-exclusive stays, and cancellat
     () => cancel({ bookingId: "checkout-exclusive" }),
     (error) => error.code === "functions/permission-denied"
   );
+  await admin.firestore(adminApp).doc("listings/availability-listing")
+    .update({ propertyTimeZone: "America/Los_Angeles" });
   await signIn(users.traveler);
-  await cancel({ bookingId: "checkout-exclusive", reason: "Plans changed" });
+  assert.equal((await cancel({ bookingId: "checkout-exclusive", reason: "Plans changed" })).data.duplicate, false);
   const booking = await read("bookings/checkout-exclusive");
+  const cancelledEvent = await read(`bookingEvents/${bookingEventId("checkout-exclusive", "cancelled")}`);
+  assert.equal(cancelledEvent.previousStatus, "approved");
+  assert.equal(cancelledEvent.status, "cancelled");
+  assert.equal(cancelledEvent.actorId, users.traveler.uid);
+  assert.equal(cancelledEvent.actorRole, "traveler");
+  assert.equal(cancelledEvent.reasonCode, "cancelled_by_traveler");
   assert.equal(booking.status, "cancelled");
   assert.equal(await read("bookingPrivate/checkout-exclusive"), undefined);
   assert.equal(booking.cancellationTimeZone, "America/Chicago");
+  assert.equal(booking.cancellationPolicyVersion, 1);
   const cancellationNotificationId = notificationIdFor(
     users.host.uid,
     "booking-cancelled:checkout-exclusive"
   );
   assert.equal((await read(`notifications/${cancellationNotificationId}`)).type, "booking_cancelled");
+  assert.equal((await read("inventoryDays/space-a__2099-01-10")).reservedCount, 0);
+  assert.equal((await cancel({ bookingId: "checkout-exclusive", reason: "Plans changed" })).data.duplicate, true);
   assert.equal((await read("inventoryDays/space-a__2099-01-10")).reservedCount, 0);
   availability = await getAvailability({
     listingIds: ["availability-listing"],
@@ -1328,6 +1576,162 @@ test("legacy listings require host confirmation and legacy reservations remain c
     () => httpsCallable(functions, "approveBooking")({ bookingId: "legacy-overlap-request" }),
     (error) => error.code === "functions/failed-precondition"
   );
+});
+
+test("historical approved bookings are date-filtered and do not limit new non-overlapping approvals", async () => {
+  const listingId = "historical-volume-listing";
+  await configureInventory(listingId, [{
+    resourceId: "historical-volume-space",
+    kind: "unit",
+    label: "Historical volume space",
+    capacity: 1,
+  }]);
+
+  const firestore = admin.firestore(adminApp);
+  for (let start = 0; start < 600; start += 400) {
+    const batch = firestore.batch();
+    for (let index = start; index < Math.min(start + 400, 600); index += 1) {
+      batch.set(firestore.doc(`bookings/historical-${String(index).padStart(4, "0")}`), {
+        listingId,
+        hostId: users.host.uid,
+        guestId: users.traveler.uid,
+        checkIn: "2000-01-01",
+        checkOut: "2000-01-03",
+        status: "approved",
+      });
+    }
+    await batch.commit();
+  }
+
+  const before = await firestore.collection("bookings")
+    .where("listingId", "==", listingId)
+    .where("status", "in", ["approved", "confirmed"])
+    .limit(501)
+    .get();
+  const after = await inventoryCore.legacyBookingQuery(
+    firestore,
+    listingId,
+    "2099-01-10",
+    "2099-01-12",
+  ).get();
+  assert.equal(before.size, 501);
+  assert.equal(after.size, 0);
+
+  await signOut(auth);
+  const getAvailability = httpsCallable(functions, "getAvailability");
+  const availability = await getAvailability({
+    listingIds: [listingId],
+    checkIn: "2099-01-10",
+    checkOut: "2099-01-12",
+  });
+  assert.equal(availability.data.results[0].status, "available");
+
+  await seedBooking(
+    "historical-volume-new-booking",
+    listingId,
+    users.traveler.uid,
+    "historical-volume-space",
+    "2099-01-10",
+    "2099-01-12",
+  );
+  await invokeAs(users.host, "approveBooking", { bookingId: "historical-volume-new-booking" });
+  assert.equal((await read("bookings/historical-volume-new-booking")).status, "approved");
+  assert.equal((await read("inventoryDays/historical-volume-space__2099-01-10")).reservedCount, 1);
+});
+
+test("cancelled legacy reservations do not conflict, while genuine active overlaps fail safely", async () => {
+  const listingId = "legacy-overlap-listing";
+  await configureInventory(listingId, [{
+    resourceId: "legacy-overlap-space",
+    kind: "unit",
+    label: "Legacy overlap space",
+    capacity: 1,
+  }]);
+  await seed("bookings/cancelled-legacy-stay", {
+    listingId,
+    hostId: users.host.uid,
+    guestId: users.traveler.uid,
+    checkIn: "2099-07-01",
+    checkOut: "2099-07-03",
+    status: "cancelled",
+  });
+  await seedBooking(
+    "cancelled-legacy-replacement",
+    listingId,
+    users.other.uid,
+    "legacy-overlap-space",
+    "2099-07-01",
+    "2099-07-03",
+  );
+  await invokeAs(users.host, "approveBooking", { bookingId: "cancelled-legacy-replacement" });
+  assert.equal((await read("bookings/cancelled-legacy-replacement")).status, "approved");
+
+  await seed("bookings/active-legacy-stay", {
+    listingId,
+    hostId: users.host.uid,
+    guestId: users.traveler.uid,
+    checkIn: "2099-07-10",
+    checkOut: "2099-07-13",
+    status: "confirmed",
+  });
+  await seedBooking(
+    "active-legacy-conflict-request",
+    listingId,
+    users.other.uid,
+    "legacy-overlap-space",
+    "2099-07-11",
+    "2099-07-12",
+  );
+  const getAvailability = httpsCallable(functions, "getAvailability");
+  const availability = await getAvailability({
+    listingIds: [listingId],
+    checkIn: "2099-07-11",
+    checkOut: "2099-07-12",
+  });
+  assert.equal(availability.data.results[0].availableCount, 0);
+  await assert.rejects(
+    () => invokeAs(users.host, "approveBooking", { bookingId: "active-legacy-conflict-request" }),
+    (error) => error.code === "functions/failed-precondition",
+  );
+  assert.equal((await read("bookings/active-legacy-conflict-request")).status, "pending");
+  assert.equal(await read("inventoryDays/legacy-overlap-space__2099-07-11"), undefined);
+});
+
+test("repeated concurrent approval stress runs at N=2, N=5, and N=10 reserve exactly once", async () => {
+  for (const count of [2, 5, 10]) {
+    for (let repetition = 0; repetition < 3; repetition += 1) {
+      const listingId = `approval-stress-${count}-${repetition}`;
+      const resourceId = `approval-stress-space-${count}-${repetition}`;
+      await configureInventory(listingId, [{
+        resourceId,
+        kind: "capacity_group",
+        label: "Stress test capacity",
+        capacity: 1,
+      }]);
+      const bookingIds = Array.from({ length: count }, (_, index) =>
+        `approval-stress-${count}-${repetition}-booking-${index}`);
+      for (let index = 0; index < bookingIds.length; index += 1) {
+        await seedBooking(
+          bookingIds[index],
+          listingId,
+          index % 2 === 0 ? users.traveler.uid : users.other.uid,
+          resourceId,
+          "2099-08-01",
+          "2099-08-03",
+        );
+      }
+
+      const results = await Promise.allSettled(bookingIds.map((bookingId) =>
+        invokeAs(users.host, "approveBooking", { bookingId })
+      ));
+      assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+      assert.equal(results.filter((result) => result.status === "rejected").length, count - 1);
+      const bookings = await Promise.all(bookingIds.map((bookingId) => read(`bookings/${bookingId}`)));
+      assert.equal(bookings.filter((booking) => booking.status === "approved").length, 1);
+      assert.equal(bookings.filter((booking) => booking.status === "pending").length, count - 1);
+      assert.equal((await read(`inventoryDays/${resourceId}__2099-08-01`)).reservedCount, 1);
+    }
+  }
 });
 
 test("property-local cancellation uses calendar dates across DST transitions", () => {

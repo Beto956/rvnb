@@ -36,22 +36,22 @@ export default function HostDashboardKpis({ listings, bookings }: Props) {
         </div>
 
         <div className={styles.card}>
-          <div className={styles.cardTitle}>Upcoming Bookings</div>
+          <div className={styles.cardTitle}>Upcoming Approved Bookings</div>
           <div className={styles.cardValue}>{upcomingBookings}</div>
         </div>
 
         <div className={styles.card}>
-          <div className={styles.cardTitle}>Revenue This Month</div>
+          <div className={styles.cardTitle}>Estimated Revenue This Month</div>
           <div className={styles.cardValue}>{formatMoney(revenueThisMonth)}</div>
         </div>
 
         <div className={styles.card}>
-          <div className={styles.cardTitle}>Revenue (Last 30 Days)</div>
+          <div className={styles.cardTitle}>Estimated Revenue (Last 30 Days)</div>
           <div className={styles.cardValue}>{formatMoney(revenueLast30Days)}</div>
         </div>
 
         <div className={styles.card}>
-          <div className={styles.cardTitle}>Lifetime Revenue</div>
+          <div className={styles.cardTitle}>Lifetime Accommodation Estimate</div>
           <div className={styles.cardValue}>{formatMoney(lifetimeRevenue)}</div>
         </div>
       </div>

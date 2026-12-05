@@ -13,29 +13,21 @@ import {
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import { saveSpotRequestDraft } from "@/lib/request-spot";
+import {
+  mergeUneditedRvProfile,
+  optionsWithStoredValue,
+  readDraftSelection,
+  readDraftText,
+  validateRequestDraftInputs,
+} from "@/lib/request-spot-draft";
 import styles from "./page.module.css";
 
 type RequestType = "Personal Travel" | "Work Stay" | "Employer / Team Housing";
 type StayDurationType = "Short-term" | "Long-term";
-type RigType =
-  | "5th Wheel"
-  | "Travel Trailer"
-  | "Class A"
-  | "Class B"
-  | "Class C"
-  | "Toy Hauler"
-  | "Bumper Pull";
-type HookupsPref =
-  | "Any"
-  | "Full Hookups"
-  | "30A + Water"
-  | "50A + Water"
-  | "30A + Sewer"
-  | "50A + Sewer"
-  | "Water Only"
-  | "None";
-type PullThroughPref = "Any" | "Yes" | "Preferred" | "No";
-type LaundryPref = "Any" | "Preferred" | "Required" | "No";
+type RigType = string;
+type HookupsPref = string;
+type PullThroughPref = string;
+type LaundryPref = string;
 type BudgetPeriod = "Night" | "Week" | "Month";
 type YesNo = "Yes" | "No";
 
@@ -101,10 +93,15 @@ function createAdditionalRv(idSeed: number): AdditionalRv {
 }
 
 function normalizeState(value: string) {
-  return value.trim().toUpperCase().slice(0, 2);
+  return value.trim().toUpperCase();
 }
 
-function toLegacyHookups(value: HookupsPref): "Full" | "Partial" | "None" {
+function readPetsTraveling(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  return typeof value === "string" && ["true", "yes", "1"].includes(value.trim().toLowerCase());
+}
+
+function toLegacyHookups(value: string): "Full" | "Partial" | "None" {
   if (value === "None") return "None";
   if (value === "Any") return "Partial";
   if (value === "Water Only") return "Partial";
@@ -135,7 +132,7 @@ function buildAllRvSummary(
     ),
   ];
 
-  return parts.join(" | ").slice(0, 500);
+  return parts.join(" | ");
 }
 
 const heroMetaRow: CSSProperties = {
@@ -368,10 +365,19 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
 
   const [requestSaving, setRequestSaving] = useState(false);
   const [requestMsg, setRequestMsg] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [draftLoading, setDraftLoading] = useState(Boolean(requestId));
   const [draftError, setDraftError] = useState("");
   const [draftAttempt, setDraftAttempt] = useState(0);
   const savedRequestId = useRef(requestId);
+  const originalDraft = useRef<Record<string, unknown> | null>(null);
+  const originalLocationInput = useRef("");
+  const fieldRefs = useRef<Record<string, HTMLElement | null>>({});
+  const primaryRvTouched = useRef(new Set<string>());
+  const additionalRvOriginal = useRef(new Map<string, Record<string, unknown>>());
+  const additionalRvTouched = useRef(new Map<string, Set<string>>());
+  const rvStructureTouched = useRef(false);
+  const [hasLegacyRvValues, setHasLegacyRvValues] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -397,8 +403,15 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
         function text(value: unknown) { return typeof value === "string" ? value : ""; }
         function count(value: unknown) { return typeof value === "number" ? String(value) : ""; }
         const primary = data.primaryRv ?? {};
+        originalDraft.current = data;
+        primaryRvTouched.current.clear();
+        additionalRvOriginal.current.clear();
+        additionalRvTouched.current.clear();
+        rvStructureTouched.current = false;
         setRequestType(choice(data.requestType, ["Personal Travel", "Work Stay", "Employer / Team Housing"] as const, "Personal Travel"));
-        setLocationText(text(data.locationText) || text(data.city));
+        const loadedLocation = text(data.locationText) || text(data.city);
+        originalLocationInput.current = loadedLocation;
+        setLocationText(loadedLocation);
         setStateCode(text(data.state));
         setArrivalDate(text(data.startDate));
         setDepartureDate(text(data.endDate));
@@ -415,13 +428,12 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
         setSeparateSpotsNeeded(data.separateSpotsNeeded === true ? "Yes" : "No");
         setSingleCoordinator(data.singleCoordinator === true ? "Yes" : "No");
         setStayDurationType(choice(data.stayDurationType, ["Short-term", "Long-term"] as const, "Long-term"));
-        setRigType(choice(primary.rigType, rigTypeOptions, "5th Wheel"));
-        setRigLength(text(primary.rigLength));
-        setHookupsPreference(choice(primary.hookupsPreference, hookupsOptions, "Any"));
-        setPullThroughPreference(choice(primary.pullThroughPreference, pullThroughOptions, "Any"));
-        setLaundryNeed(choice(primary.laundryNeed, laundryOptions, "Any"));
-        setPetsTraveling(primary.petsTraveling === true);
-        setMoreThanOneRv(data.moreThanOneRv === true);
+        setRigType(readDraftSelection(primary.rigType, "5th Wheel"));
+        setRigLength(readDraftText(primary.rigLength));
+        setHookupsPreference(readDraftSelection(primary.hookupsPreference, "Any"));
+        setPullThroughPreference(readDraftSelection(primary.pullThroughPreference, "Any"));
+        setLaundryNeed(readDraftSelection(primary.laundryNeed, "Any"));
+        setPetsTraveling(readPetsTraveling(primary.petsTraveling));
         const profiles = await getDocs(collection(db, "spotRequests", requestId, "additionalRvs"));
         const storedProfiles = profiles.docs.length
           ? profiles.docs.map((profile) => ({ id: profile.id, ...(profile.data().profile as Record<string, unknown>) }))
@@ -429,15 +441,34 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
             ...rv,
             id: `loaded-rv-${index}`,
           })) : [];
-        setAdditionalRvs(storedProfiles.map((rv: Record<string, unknown>, index: number) => ({
-          id: typeof rv.id === "string" ? rv.id : `loaded-rv-${index}`,
-          rigType: choice(rv.rigType, rigTypeOptions, "Travel Trailer"),
-          rigLength: text(rv.rigLength),
-          hookupsPreference: choice(rv.hookupsPreference, hookupsOptions, "Any"),
-          pullThroughPreference: choice(rv.pullThroughPreference, pullThroughOptions, "Any"),
-          laundryNeed: choice(rv.laundryNeed, laundryOptions, "Any"),
-          petsTraveling: rv.petsTraveling === true,
-        })));
+        const loadedProfiles = storedProfiles.map((rv: Record<string, unknown>, index: number) => {
+          const id = typeof rv.id === "string" ? rv.id : `loaded-rv-${index}`;
+          additionalRvOriginal.current.set(id, rv);
+          return {
+            id,
+            rigType: readDraftSelection(rv.rigType, "Travel Trailer"),
+            rigLength: readDraftText(rv.rigLength),
+            hookupsPreference: readDraftSelection(rv.hookupsPreference, "Any"),
+            pullThroughPreference: readDraftSelection(rv.pullThroughPreference, "Any"),
+            laundryNeed: readDraftSelection(rv.laundryNeed, "Any"),
+            petsTraveling: readPetsTraveling(rv.petsTraveling),
+          };
+        });
+        setAdditionalRvs(loadedProfiles);
+        setMoreThanOneRv(data.moreThanOneRv === true || storedProfiles.length > 0);
+        const hasUnsupportedValue = (profile: Record<string, unknown>) =>
+          (typeof profile.rigType === "string" && !rigTypeOptions.includes(profile.rigType))
+          || (typeof profile.rigLength === "string" && !rigLengthOptions.includes(profile.rigLength))
+          || (typeof profile.rigLength === "number" && !rigLengthOptions.includes(String(profile.rigLength)))
+          || (typeof profile.hookupsPreference === "string" && !hookupsOptions.includes(profile.hookupsPreference))
+          || (typeof profile.pullThroughPreference === "string" && !pullThroughOptions.includes(profile.pullThroughPreference))
+          || (typeof profile.laundryNeed === "string" && !laundryOptions.includes(profile.laundryNeed))
+          || (typeof profile.petsTraveling === "string"
+            && !["true", "false", "yes", "no", "1", "0"].includes(profile.petsTraveling.trim().toLowerCase()));
+        setHasLegacyRvValues(
+          hasUnsupportedValue(primary)
+          || storedProfiles.some((profile: Record<string, unknown>) => hasUnsupportedValue(profile)),
+        );
         setBudgetAmount(count(data.budgetMax));
         setBudgetPeriod(choice(data.budgetPeriod, budgetPeriodOptions, "Month"));
         setNotes(text(data.note));
@@ -463,6 +494,7 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
   const showEmployerFields = requestType === "Employer / Team Housing";
 
   function handleToggleMoreThanOneRv(checked: boolean) {
+    rvStructureTouched.current = true;
     setMoreThanOneRv(checked);
 
     if (checked && additionalRvs.length === 0) {
@@ -475,10 +507,12 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
   }
 
   function addAnotherRv() {
+    rvStructureTouched.current = true;
     setAdditionalRvs((prev) => [...prev, createAdditionalRv(prev.length + 1)]);
   }
 
   function removeAdditionalRv(id: string) {
+    rvStructureTouched.current = true;
     setAdditionalRvs((prev) => prev.filter((rv) => rv.id !== id));
   }
 
@@ -487,6 +521,9 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
     field: K,
     value: AdditionalRv[K]
   ) {
+    const touched = additionalRvTouched.current.get(id) ?? new Set<string>();
+    touched.add(String(field));
+    additionalRvTouched.current.set(id, touched);
     setAdditionalRvs((prev) =>
       prev.map((rv) => (rv.id === id ? { ...rv, [field]: value } : rv))
     );
@@ -496,69 +533,42 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
     e.preventDefault();
     if (requestSaving || draftLoading || draftError) return;
     setRequestMsg("");
+    setFieldErrors({});
 
-    const cleanLocation = locationText.trim().slice(0, 80);
+    const cleanLocation = locationText.trim();
     const cleanState = normalizeState(stateCode);
-    const cleanEmployer = employerName.trim().slice(0, 100);
-    const cleanTeamName = (showEmployerFields ? employerProjectName : workGroupName).trim().slice(0, 100);
-    const cleanTeamLocation = (showEmployerFields ? employerJobsiteArea : workLocation).trim().slice(0, 120);
-    const cleanRepresentativeRole = representativeRole.trim().slice(0, 80);
+    const cleanEmployer = employerName.trim();
+    const cleanTeamName = (showEmployerFields ? employerProjectName : workGroupName).trim();
+    const cleanTeamLocation = (showEmployerFields ? employerJobsiteArea : workLocation).trim();
+    const cleanRepresentativeRole = representativeRole.trim();
     const cleanBudget = Math.max(0, Number(budgetAmount) || 0);
-    const cleanNotes = notes.trim().slice(0, 500);
-    const requestedCounts = [workersCount, rigsCount, spotsNeeded];
-    const countsAreValid = requestedCounts.every((value) =>
-      value.trim() === "" || (/^\d+$/.test(value.trim()) && Number(value) <= 10000)
-    );
-    const datesAreValid = [arrivalDate, departureDate].every((value) => {
-      if (!value) return true;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-      const parsed = new Date(`${value}T00:00:00Z`);
-      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+    const cleanNotes = notes.trim();
+    const validationErrors = validateRequestDraftInputs({
+      locationText,
+      stateCode: cleanState,
+      arrivalDate,
+      departureDate,
+      employerName: cleanEmployer,
+      teamName: cleanTeamName,
+      teamLocation: cleanTeamLocation,
+      representativeRole: cleanRepresentativeRole,
+      notes: cleanNotes,
+      workersCount,
+      rigsCount,
+      spotsNeeded,
+      showWorkFields,
+      showEmployerFields,
     });
 
-    if (!countsAreValid) {
-      setRequestMsg("⚠️ Worker, RV, and space counts must be whole numbers from 0 to 10,000.");
-      return;
-    }
-
-    if (!datesAreValid) {
-      setRequestMsg("⚠️ Please enter valid arrival and departure dates.");
-      return;
-    }
-
-    if (!cleanLocation) {
-      setRequestMsg("⚠️ Please add a city or location.");
-      return;
-    }
-
-    if (!cleanState || cleanState.length !== 2) {
-      setRequestMsg("⚠️ Please enter a valid 2-letter state.");
-      return;
-    }
-
-    if (
-      arrivalDate &&
-      departureDate &&
-      !(new Date(departureDate) > new Date(arrivalDate))
-    ) {
-      setRequestMsg("⚠️ Departure date must be after arrival date.");
-      return;
-    }
-
-    if (showWorkFields && !cleanTeamLocation) {
-      setRequestMsg(
-        "⚠️ Please add the work location or jobsite area for this request."
-      );
-      return;
-    }
-
-    if (showEmployerFields && !cleanEmployer) {
-      setRequestMsg("⚠️ Please enter the company or employer name.");
-      return;
-    }
-
-    if (showEmployerFields && !cleanRepresentativeRole) {
-      setRequestMsg("⚠️ Please enter your representative or contact role.");
+    if (Object.keys(validationErrors).length > 0) {
+      setFieldErrors(validationErrors);
+      setRequestMsg("Please correct the highlighted fields before continuing.");
+      const firstInvalidField = Object.keys(validationErrors)[0];
+      const field = fieldRefs.current[firstInvalidField]
+        ?? (firstInvalidField === "requestCounts"
+          ? document.querySelector<HTMLElement>('[aria-label="Workers count"]')
+          : null);
+      field?.focus();
       return;
     }
 
@@ -573,7 +583,7 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
       return;
     }
 
-    const primaryRv = {
+    const primaryRvValues = {
       rigType,
       rigLength,
       hookupsPreference,
@@ -581,20 +591,61 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
       laundryNeed,
       petsTraveling,
     };
+    const primaryRv = mergeUneditedRvProfile(
+      originalDraft.current?.primaryRv,
+      primaryRvValues,
+      primaryRvTouched.current,
+    );
 
     const filteredAdditionalRvs = moreThanOneRv ? additionalRvs : [];
-
-    const rvDetails =
-      filteredAdditionalRvs.length > 0
+    const additionalRvProfiles = filteredAdditionalRvs.map((profile) => ({
+      id: profile.id,
+      profile: mergeUneditedRvProfile(
+        additionalRvOriginal.current.get(profile.id),
+        {
+          rigType: profile.rigType,
+          rigLength: profile.rigLength,
+          hookupsPreference: profile.hookupsPreference,
+          pullThroughPreference: profile.pullThroughPreference,
+          laundryNeed: profile.laundryNeed,
+          petsTraveling: profile.petsTraveling,
+        },
+        additionalRvTouched.current.get(profile.id) ?? new Set<string>(),
+      ),
+    }));
+    const rvWasEdited = primaryRvTouched.current.size > 0
+      || rvStructureTouched.current
+      || filteredAdditionalRvs.some((profile) => (additionalRvTouched.current.get(profile.id)?.size ?? 0) > 0);
+    const existingRvDetails = originalDraft.current?.rvDetails;
+    const rvDetails = !rvWasEdited && typeof existingRvDetails === "string"
+      ? existingRvDetails
+      : filteredAdditionalRvs.length > 0
         ? buildAllRvSummary(
-            {
-              rigType,
-              rigLength,
-              hookupsPreference,
-            },
-            filteredAdditionalRvs
-          )
-        : buildPrimaryRvSummary(rigType, rigLength, hookupsPreference);
+          {
+            rigType: readDraftText(primaryRv.rigType),
+            rigLength: readDraftText(primaryRv.rigLength),
+            hookupsPreference: readDraftText(primaryRv.hookupsPreference),
+          },
+          additionalRvProfiles.map(({ profile }) => ({
+            id: "",
+            rigType: readDraftText(profile.rigType),
+            rigLength: readDraftText(profile.rigLength),
+            hookupsPreference: readDraftText(profile.hookupsPreference),
+            pullThroughPreference: readDraftText(profile.pullThroughPreference),
+            laundryNeed: readDraftText(profile.laundryNeed),
+            petsTraveling: profile.petsTraveling === true,
+          })),
+        )
+        : buildPrimaryRvSummary(
+          readDraftText(primaryRv.rigType),
+          readDraftText(primaryRv.rigLength),
+          readDraftText(primaryRv.hookupsPreference),
+        );
+    const originalHookupsNeeded = originalDraft.current?.hookupsNeeded;
+    const hookupsNeeded = !primaryRvTouched.current.has("hookupsPreference")
+      && typeof originalHookupsNeeded === "string"
+      ? originalHookupsNeeded
+      : toLegacyHookups(hookupsPreference);
 
     setRequestSaving(true);
 
@@ -608,7 +659,11 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
         requestType,
 
         locationText: cleanLocation,
-        city: "",
+        city: typeof originalDraft.current?.city === "string"
+          && originalDraft.current.city.trim()
+          && locationText.trim() === originalLocationInput.current
+          ? originalDraft.current.city
+          : cleanLocation,
         state: cleanState,
         startDate: arrivalDate || "",
         endDate: departureDate || "",
@@ -627,11 +682,12 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
 
         primaryRv,
         moreThanOneRv,
-        hookupsNeeded: toLegacyHookups(hookupsPreference),
+        hookupsNeeded,
         budgetMax: cleanBudget,
         budgetPeriod,
 
         rvDetails,
+        additionalRvs: additionalRvProfiles.map(({ profile }) => profile),
         note: cleanNotes,
 
       };
@@ -640,9 +696,9 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
       await saveSpotRequestDraft(id, draftFields);
       savedRequestId.current = id;
 
-      await saveAdditionalRvProfiles(id, user.uid, filteredAdditionalRvs);
+      await saveAdditionalRvProfiles(id, user.uid, additionalRvProfiles);
 
-      setRequestMsg("✅ Request submitted successfully.");
+      setRequestMsg("Draft saved. Continue to the next step to add follow-up details.");
       router.push(`/request-spot/details?requestId=${encodeURIComponent(id)}`);
 
       setRequestType("Personal Travel");
@@ -685,7 +741,11 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
       setRequestSaving(false);
     }
 
-    async function saveAdditionalRvProfiles(requestId: string, requesterId: string, profiles: AdditionalRv[]) {
+    async function saveAdditionalRvProfiles(
+      requestId: string,
+      requesterId: string,
+      profiles: Array<{ id: string; profile: Record<string, unknown> }>,
+    ) {
       const profilesRef = collection(db, "spotRequests", requestId, "additionalRvs");
       const existing = await getDocs(profilesRef);
       const desiredIds = new Set(profiles.map((profile) => profile.id));
@@ -702,14 +762,7 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
         operations.push((batch) => batch.set(doc(profilesRef, profile.id), {
           requestId,
           requesterId,
-          profile: {
-            rigType: profile.rigType,
-            rigLength: profile.rigLength,
-            hookupsPreference: profile.hookupsPreference,
-            pullThroughPreference: profile.pullThroughPreference,
-            laundryNeed: profile.laundryNeed,
-            petsTraveling: profile.petsTraveling,
-          },
+          profile: profile.profile,
         }));
       });
       for (let start = 0; start < operations.length; start += 400) {
@@ -840,10 +893,19 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                   <input
                     className={styles.input}
                     aria-label="City or location"
+                    aria-invalid={Boolean(fieldErrors.locationText)}
+                    aria-describedby={fieldErrors.locationText ? "locationText-error" : undefined}
+                    ref={(element) => { fieldRefs.current.locationText = element; }}
                     value={locationText}
-                    onChange={(e) => setLocationText(e.target.value)}
+                    onChange={(e) => {
+                      setLocationText(e.target.value);
+                      setFieldErrors((current) => ({ ...current, locationText: "" }));
+                    }}
                     placeholder="Pecos"
+                    maxLength={80}
                   />
+                  {fieldErrors.locationText && <p className={styles.fieldError} id="locationText-error">{fieldErrors.locationText}</p>}
+                  <div className={styles.countRow}>{locationText.length}/80</div>
                 </div>
 
                 <div className={styles.field}>
@@ -851,13 +913,18 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                   <input
                     className={styles.input}
                     aria-label="State"
+                    aria-invalid={Boolean(fieldErrors.stateCode)}
+                    aria-describedby={fieldErrors.stateCode ? "stateCode-error" : undefined}
+                    ref={(element) => { fieldRefs.current.stateCode = element; }}
                     value={stateCode}
                     onChange={(e) =>
-                      setStateCode(e.target.value.toUpperCase().slice(0, 2))
+                      setStateCode(e.target.value.toUpperCase())
                     }
                     placeholder="TX"
                     maxLength={2}
                   />
+                  {fieldErrors.stateCode && <p className={styles.fieldError} id="stateCode-error">{fieldErrors.stateCode}</p>}
+                  <div className={styles.countRow}>{stateCode.length}/2</div>
                 </div>
 
                 <div className={styles.field}>
@@ -866,9 +933,16 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                     className={styles.input}
                     type="date"
                     aria-label="Arrival date"
+                    aria-invalid={Boolean(fieldErrors.arrivalDate)}
+                    aria-describedby={fieldErrors.arrivalDate ? "arrivalDate-error" : undefined}
+                    ref={(element) => { fieldRefs.current.arrivalDate = element; }}
                     value={arrivalDate}
-                    onChange={(e) => setArrivalDate(e.target.value)}
+                    onChange={(e) => {
+                      setArrivalDate(e.target.value);
+                      setFieldErrors((current) => ({ ...current, arrivalDate: "" }));
+                    }}
                   />
+                  {fieldErrors.arrivalDate && <p className={styles.fieldError} id="arrivalDate-error">{fieldErrors.arrivalDate}</p>}
                 </div>
 
                 <div className={styles.field}>
@@ -877,9 +951,16 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                     className={styles.input}
                     type="date"
                     aria-label="Departure date"
+                    aria-invalid={Boolean(fieldErrors.departureDate)}
+                    aria-describedby={fieldErrors.departureDate ? "departureDate-error" : undefined}
+                    ref={(element) => { fieldRefs.current.departureDate = element; }}
                     value={departureDate}
-                    onChange={(e) => setDepartureDate(e.target.value)}
+                    onChange={(e) => {
+                      setDepartureDate(e.target.value);
+                      setFieldErrors((current) => ({ ...current, departureDate: "" }));
+                    }}
                   />
+                  {fieldErrors.departureDate && <p className={styles.fieldError} id="departureDate-error">{fieldErrors.departureDate}</p>}
                 </div>
               </div>
 
@@ -916,30 +997,57 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                         <label className={styles.label}>Company / Employer Name</label>
                         <input
                           className={styles.input}
+                          aria-invalid={Boolean(fieldErrors.employerName)}
+                          aria-describedby={fieldErrors.employerName ? "employerName-error" : undefined}
+                          ref={(element) => { fieldRefs.current.employerName = element; }}
                           value={employerName}
-                          onChange={(e) => setEmployerName(e.target.value)}
+                          onChange={(e) => {
+                            setEmployerName(e.target.value);
+                            setFieldErrors((current) => ({ ...current, employerName: "" }));
+                          }}
                           placeholder="Company name"
+                          maxLength={100}
                         />
+                        {fieldErrors.employerName && <p className={styles.fieldError} id="employerName-error">{fieldErrors.employerName}</p>}
+                        <div className={styles.countRow}>{employerName.length}/100</div>
                       </div>
 
                       <div className={styles.field}>
                         <label className={styles.label}>Your Role</label>
                         <input
                           className={styles.input}
+                          aria-invalid={Boolean(fieldErrors.representativeRole)}
+                          aria-describedby={fieldErrors.representativeRole ? "representativeRole-error" : undefined}
+                          ref={(element) => { fieldRefs.current.representativeRole = element; }}
                           value={representativeRole}
-                          onChange={(e) => setRepresentativeRole(e.target.value)}
+                          onChange={(e) => {
+                            setRepresentativeRole(e.target.value);
+                            setFieldErrors((current) => ({ ...current, representativeRole: "" }));
+                          }}
                           placeholder="HR, operations, crew lead..."
+                          maxLength={80}
                         />
+                        {fieldErrors.representativeRole && <p className={styles.fieldError} id="representativeRole-error">{fieldErrors.representativeRole}</p>}
+                        <div className={styles.countRow}>{representativeRole.length}/80</div>
                       </div>
 
                       <div className={styles.field}>
                         <label className={styles.label}>Crew / Project Name</label>
                         <input
                           className={styles.input}
+                          aria-invalid={Boolean(fieldErrors.teamName)}
+                          aria-describedby={fieldErrors.teamName ? "teamName-error" : undefined}
+                          ref={(element) => { fieldRefs.current.teamName = element; }}
                           value={employerProjectName}
-                          onChange={(e) => setEmployerProjectName(e.target.value)}
+                          onChange={(e) => {
+                            setEmployerProjectName(e.target.value);
+                            setFieldErrors((current) => ({ ...current, teamName: "" }));
+                          }}
                           placeholder="Optional project or crew name"
+                          maxLength={100}
                         />
+                        {fieldErrors.teamName && <p className={styles.fieldError} id="teamName-error">{fieldErrors.teamName}</p>}
+                        <div className={styles.countRow}>{employerProjectName.length}/100</div>
                       </div>
                     </div>
                   ) : (
@@ -948,20 +1056,38 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                         <label className={styles.label}>Coworker / Crew Label</label>
                         <input
                           className={styles.input}
+                          aria-invalid={Boolean(fieldErrors.teamName)}
+                          aria-describedby={fieldErrors.teamName ? "teamName-error" : undefined}
+                          ref={(element) => { fieldRefs.current.teamName = element; }}
                           value={workGroupName}
-                          onChange={(e) => setWorkGroupName(e.target.value)}
+                          onChange={(e) => {
+                            setWorkGroupName(e.target.value);
+                            setFieldErrors((current) => ({ ...current, teamName: "" }));
+                          }}
                           placeholder="Optional: West Crew A"
+                          maxLength={100}
                         />
+                        {fieldErrors.teamName && <p className={styles.fieldError} id="teamName-error">{fieldErrors.teamName}</p>}
+                        <div className={styles.countRow}>{workGroupName.length}/100</div>
                       </div>
 
                       <div className={styles.field}>
                         <label className={styles.label}>Work Location / Jobsite Area</label>
                         <input
                           className={styles.input}
+                          aria-invalid={Boolean(fieldErrors.teamLocation)}
+                          aria-describedby={fieldErrors.teamLocation ? "teamLocation-error" : undefined}
+                          ref={(element) => { fieldRefs.current.teamLocation = element; }}
                           value={workLocation}
-                          onChange={(e) => setWorkLocation(e.target.value)}
+                          onChange={(e) => {
+                            setWorkLocation(e.target.value);
+                            setFieldErrors((current) => ({ ...current, teamLocation: "" }));
+                          }}
                           placeholder="Jobsite, refinery, project area..."
+                          maxLength={120}
                         />
+                        {fieldErrors.teamLocation && <p className={styles.fieldError} id="teamLocation-error">{fieldErrors.teamLocation}</p>}
+                        <div className={styles.countRow}>{workLocation.length}/120</div>
                       </div>
                     </div>
                   )}
@@ -972,10 +1098,19 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                         <label className={styles.label}>Jobsite Area</label>
                         <input
                           className={styles.input}
+                          aria-invalid={Boolean(fieldErrors.teamLocation)}
+                          aria-describedby={fieldErrors.teamLocation ? "teamLocation-error" : undefined}
+                          ref={(element) => { fieldRefs.current.teamLocation = element; }}
                           value={employerJobsiteArea}
-                          onChange={(e) => setEmployerJobsiteArea(e.target.value)}
+                          onChange={(e) => {
+                            setEmployerJobsiteArea(e.target.value);
+                            setFieldErrors((current) => ({ ...current, teamLocation: "" }));
+                          }}
                           placeholder="City, facility, project area..."
+                          maxLength={120}
                         />
+                        {fieldErrors.teamLocation && <p className={styles.fieldError} id="teamLocation-error">{fieldErrors.teamLocation}</p>}
+                        <div className={styles.countRow}>{employerJobsiteArea.length}/120</div>
                       </div>
 
                       <div className={styles.field}>
@@ -1078,6 +1213,11 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                 Start with the primary RV, then add more if this request
                 involves multiple rigs, trailers, or team units.
               </p>
+              {hasLegacyRvValues && (
+                <p role="status" style={sectionNote}>
+                  Some saved RV preferences are not in the standard choices. They are shown in the menus and will be preserved unless you change them.
+                </p>
+              )}
 
               <div className={styles.subsectionLabel}>Primary RV</div>
 
@@ -1087,8 +1227,11 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                   <SelectMenu
                     ariaLabel="RV type"
                     value={rigType}
-                    options={rigTypeOptions}
-                    onChange={setRigType}
+                    options={optionsWithStoredValue(rigTypeOptions, rigType)}
+                    onChange={(value) => {
+                      primaryRvTouched.current.add("rigType");
+                      setRigType(value);
+                    }}
                   />
                 </div>
 
@@ -1097,8 +1240,11 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                   <SelectMenu
                     ariaLabel="Rig length"
                     value={rigLength}
-                    options={rigLengthOptions}
-                    onChange={setRigLength}
+                    options={optionsWithStoredValue(rigLengthOptions, rigLength)}
+                    onChange={(value) => {
+                      primaryRvTouched.current.add("rigLength");
+                      setRigLength(value);
+                    }}
                     formatOption={(value) => `${value} ft.`}
                   />
                 </div>
@@ -1108,8 +1254,11 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                   <SelectMenu
                     ariaLabel="Hookups"
                     value={hookupsPreference}
-                    options={hookupsOptions}
-                    onChange={setHookupsPreference}
+                    options={optionsWithStoredValue(hookupsOptions, hookupsPreference)}
+                    onChange={(value) => {
+                      primaryRvTouched.current.add("hookupsPreference");
+                      setHookupsPreference(value);
+                    }}
                   />
                 </div>
               </div>
@@ -1150,8 +1299,11 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                   <SelectMenu
                     ariaLabel="Pull-through"
                     value={pullThroughPreference}
-                    options={pullThroughOptions}
-                    onChange={setPullThroughPreference}
+                    options={optionsWithStoredValue(pullThroughOptions, pullThroughPreference)}
+                    onChange={(value) => {
+                      primaryRvTouched.current.add("pullThroughPreference");
+                      setPullThroughPreference(value);
+                    }}
                   />
                 </div>
 
@@ -1160,8 +1312,11 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                   <SelectMenu
                     ariaLabel="Laundry area"
                     value={laundryNeed}
-                    options={laundryOptions}
-                    onChange={setLaundryNeed}
+                    options={optionsWithStoredValue(laundryOptions, laundryNeed)}
+                    onChange={(value) => {
+                      primaryRvTouched.current.add("laundryNeed");
+                      setLaundryNeed(value);
+                    }}
                   />
                 </div>
               </div>
@@ -1170,7 +1325,10 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                 <input
                   type="checkbox"
                   checked={petsTraveling}
-                  onChange={(e) => setPetsTraveling(e.target.checked)}
+                  onChange={(e) => {
+                    primaryRvTouched.current.add("petsTraveling");
+                    setPetsTraveling(e.target.checked);
+                  }}
                 />
                 <span>Pets traveling</span>
               </label>
@@ -1222,7 +1380,7 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                             <SelectMenu
                               ariaLabel={`Additional RV ${index + 1} type`}
                               value={rv.rigType}
-                              options={rigTypeOptions}
+                              options={optionsWithStoredValue(rigTypeOptions, rv.rigType)}
                               onChange={(value) => updateAdditionalRv(rv.id, "rigType", value)}
                             />
                           </div>
@@ -1232,7 +1390,7 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                             <SelectMenu
                               ariaLabel={`Additional RV ${index + 1} rig length`}
                               value={rv.rigLength}
-                              options={rigLengthOptions}
+                              options={optionsWithStoredValue(rigLengthOptions, rv.rigLength)}
                               onChange={(value) => updateAdditionalRv(rv.id, "rigLength", value)}
                               formatOption={(value) => `${value} ft.`}
                             />
@@ -1243,7 +1401,7 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                             <SelectMenu
                               ariaLabel={`Additional RV ${index + 1} hookups`}
                               value={rv.hookupsPreference}
-                              options={hookupsOptions}
+                              options={optionsWithStoredValue(hookupsOptions, rv.hookupsPreference)}
                               onChange={(value) => updateAdditionalRv(rv.id, "hookupsPreference", value)}
                             />
                           </div>
@@ -1255,7 +1413,7 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                             <SelectMenu
                               ariaLabel={`Additional RV ${index + 1} pull-through`}
                               value={rv.pullThroughPreference}
-                              options={pullThroughOptions}
+                              options={optionsWithStoredValue(pullThroughOptions, rv.pullThroughPreference)}
                               onChange={(value) => updateAdditionalRv(rv.id, "pullThroughPreference", value)}
                             />
                           </div>
@@ -1265,7 +1423,7 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                             <SelectMenu
                               ariaLabel={`Additional RV ${index + 1} laundry area`}
                               value={rv.laundryNeed}
-                              options={laundryOptions}
+                              options={optionsWithStoredValue(laundryOptions, rv.laundryNeed)}
                               onChange={(value) => updateAdditionalRv(rv.id, "laundryNeed", value)}
                             />
                           </div>
@@ -1351,11 +1509,18 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                 <textarea
                   className={styles.textarea}
                   aria-label="Additional notes"
+                  aria-invalid={Boolean(fieldErrors.notes)}
+                  aria-describedby={fieldErrors.notes ? "notes-error" : undefined}
+                  ref={(element) => { fieldRefs.current.notes = element; }}
                   value={notes}
-                  onChange={(e) => setNotes(e.target.value.slice(0, 500))}
+                  onChange={(e) => {
+                    setNotes(e.target.value);
+                    setFieldErrors((current) => ({ ...current, notes: "" }));
+                  }}
                   placeholder="Describe any specific requirements, jobsite details, access needs, or preferences."
                   maxLength={500}
                 />
+                {fieldErrors.notes && <p className={styles.fieldError} id="notes-error">{fieldErrors.notes}</p>}
               </div>
 
               <div className={styles.countRow}>{notesCount}/500</div>

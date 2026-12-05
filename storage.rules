@@ -6,6 +6,7 @@ service firebase.storage {
     }
     function owner(uid, listingId) {
       return request.auth != null && request.auth.uid == uid
+        && request.auth.token.email_verified == true
         && firestore.exists(/databases/(default)/documents/listings/$(listingId))
         && listing(listingId).data.hostId == uid;
     }

@@ -12,9 +12,12 @@ const MAX_RESOURCES_PER_LISTING = 50;
 const MAX_NEW_RESOURCES_PER_CALL = 20;
 const MAX_AVAILABILITY_LISTINGS = 10;
 const MAX_AVAILABILITY_NIGHTS = 90;
+const MAX_AVAILABILITY_READS = 5000;
 const MAX_BOOKING_NIGHTS = 400;
 const MAX_BLOCK_DATES = 90;
-const MAX_LEGACY_BOOKINGS = 500;
+const MAX_RELEVANT_LEGACY_BOOKINGS = 500;
+const BOOKING_INQUIRY_RATE_LIMIT_COUNT = 10;
+const BOOKING_INQUIRY_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 
 class InventoryError extends Error {
   constructor(code, message) {
@@ -100,25 +103,89 @@ function inventoryDayId(resourceId, date) {
   return `${resourceId}__${date}`;
 }
 
-function legacyBookingQuery(db, listingId) {
+function recordBookingTransition(transaction, db, {
+  bookingId,
+  previousStatus,
+  status,
+  actorId,
+  actorRole,
+  guestId,
+  hostId,
+  reasonCode,
+}) {
+  const eventId = createHash("sha256").update(`${bookingId}:${status}`).digest("hex");
+  transaction.create(db.collection("bookingEvents").doc(eventId), {
+    bookingId,
+    previousStatus,
+    status,
+    actorId,
+    actorRole,
+    guestId,
+    hostId,
+    ...(reasonCode ? { reasonCode } : {}),
+    createdAt: FieldValue.serverTimestamp(),
+  });
+}
+
+function priceSnapshot(rate, unit) {
+  return {
+    rate,
+    unit: typeof unit === "string" ? unit : null,
+    currency: "USD",
+    quotedAt: FieldValue.serverTimestamp(),
+  };
+}
+
+function legacyBookingQuery(db, listingId, checkIn, checkOut) {
   return db.collection("bookings")
     .where("listingId", "==", listingId)
     .where("status", "in", ["approved", "confirmed"])
-    .limit(MAX_LEGACY_BOOKINGS + 1);
+    .where("checkIn", "<", checkOut)
+    .where("checkOut", ">", checkIn)
+    .limit(MAX_RELEVANT_LEGACY_BOOKINGS + 1);
+}
+
+function dateAfter(date) {
+  return new Date(Date.parse(`${date}T00:00:00.000Z`) + 86400000)
+    .toISOString().slice(0, 10);
+}
+
+function contiguousDateRanges(dates) {
+  const sorted = [...new Set(dates)].sort();
+  const ranges = [];
+  let start = sorted[0];
+  let end = sorted[0];
+  for (const date of sorted.slice(1)) {
+    if (date === dateAfter(end)) {
+      end = date;
+    } else {
+      ranges.push([start, dateAfter(end)]);
+      start = date;
+      end = date;
+    }
+  }
+  if (start) ranges.push([start, dateAfter(end)]);
+  return ranges;
+}
+
+function mergeLegacySnapshots(snapshots) {
+  const docs = new Map();
+  snapshots.forEach((snapshot) => snapshot.docs.forEach((entry) => docs.set(entry.id, entry)));
+  return [...docs.values()];
 }
 
 function overlaps(leftStart, leftEnd, rightStart, rightEnd) {
   return leftStart < rightEnd && rightStart < leftEnd;
 }
 
-function hasLegacyConflict(snapshot, checkIn, checkOut, bookingId) {
-  if (snapshot.size > MAX_LEGACY_BOOKINGS) {
+function hasLegacyConflict(docs, checkIn, checkOut, bookingId) {
+  if (docs.length > MAX_RELEVANT_LEGACY_BOOKINGS) {
     throw new InventoryError(
       "failed-precondition",
-      "This listing has too many legacy reservations for automatic inventory reconciliation."
+      "This date range has too many active legacy reservations for automatic inventory reconciliation."
     );
   }
-  return snapshot.docs.some((entry) => {
+  return docs.some((entry) => {
     const data = entry.data();
     return entry.id !== bookingId
       && !data.inventoryReservation
@@ -155,44 +222,40 @@ async function getAvailability(db, data) {
   }
   const dates = dateRange(data.checkIn, data.checkOut, MAX_AVAILABILITY_NIGHTS);
   const checkedAt = new Date().toISOString();
-  const results = await Promise.all(listingIds.map(async (listingId) => {
+  const contexts = await Promise.all(listingIds.map(async (listingId) => {
     const listingRef = db.collection("listings").doc(listingId);
-    const [listingSnap, resourcesSnap, legacySnap] = await Promise.all([
-      listingRef.get(),
-      db.collection("listingInventory").where("listingId", "==", listingId).where("active", "==", true)
-        .limit(MAX_RESOURCES_PER_LISTING + 1).get(),
-      legacyBookingQuery(db, listingId).get(),
-    ]);
+    const listingSnap = await listingRef.get();
     if (!listingSnap.exists) {
-      return { listingId, status: "unavailable", availableCount: 0, resources: [], checkedAt };
+      return {
+        listingId,
+        queryReads: 1,
+        result: { listingId, status: "unavailable", availableCount: 0, resources: [], checkedAt },
+      };
     }
-
     const listing = listingSnap.data();
     const confirmedAt = listing.inventoryConfirmedAt?.toDate?.().toISOString?.() ?? null;
     if (listing.availabilityMode !== "confirmed_inventory" || !isTimeZone(listing.propertyTimeZone)) {
       return {
         listingId,
-        status: "requires_host_confirmation",
-        availableCount: 0,
-        resources: [],
-        confirmedAt,
-        propertyTimeZone: null,
-        checkedAt,
+        queryReads: 1,
+        result: {
+          listingId,
+          status: "requires_host_confirmation",
+          availableCount: 0,
+          resources: [],
+          confirmedAt,
+          propertyTimeZone: null,
+          checkedAt,
+        },
       };
     }
+    const resourcesSnap = await db.collection("listingInventory")
+      .where("listingId", "==", listingId)
+      .where("active", "==", true)
+      .limit(MAX_RESOURCES_PER_LISTING + 1)
+      .get();
     if (resourcesSnap.size > MAX_RESOURCES_PER_LISTING) {
       throw new InventoryError("failed-precondition", "This listing exceeds the configured inventory limit.");
-    }
-    if (legacySnap.size > MAX_LEGACY_BOOKINGS) {
-      return {
-        listingId,
-        status: "requires_host_confirmation",
-        availableCount: 0,
-        resources: [],
-        confirmedAt,
-        propertyTimeZone: listing.propertyTimeZone,
-        checkedAt,
-      };
     }
     const resources = resourcesSnap.docs
       .map((entry) => ({ id: entry.id, ...entry.data() }))
@@ -200,15 +263,62 @@ async function getAvailability(db, data) {
     if (resources.length === 0) {
       return {
         listingId,
-        status: "requires_host_confirmation",
-        availableCount: 0,
-        resources: [],
-        confirmedAt,
-        propertyTimeZone: listing.propertyTimeZone,
-        checkedAt,
+        queryReads: 1 + resourcesSnap.size,
+        result: {
+          listingId,
+          status: "requires_host_confirmation",
+          availableCount: 0,
+          resources: [],
+          confirmedAt,
+          propertyTimeZone: listing.propertyTimeZone,
+          checkedAt,
+        },
       };
     }
+    const legacySnap = await legacyBookingQuery(
+      db,
+      listingId,
+      data.checkIn,
+      data.checkOut,
+    ).get();
+    if (legacySnap.size > MAX_RELEVANT_LEGACY_BOOKINGS) {
+      return {
+        listingId,
+        queryReads: 1 + resourcesSnap.size + legacySnap.size,
+        result: {
+          listingId,
+          status: "requires_host_confirmation",
+          availableCount: 0,
+          resources: [],
+          confirmedAt,
+          propertyTimeZone: listing.propertyTimeZone,
+          checkedAt,
+        },
+      };
+    }
+    return {
+      listingId,
+      queryReads: 1 + resourcesSnap.size + legacySnap.size,
+      listing,
+      confirmedAt,
+      resources,
+      legacyDocs: legacySnap.docs,
+    };
+  }));
+  const projectedReads = contexts.reduce((total, context) => {
+    return total + context.queryReads
+      + (context.resources ? context.resources.length * dates.length + dates.length : 0);
+  }, 0);
+  if (projectedReads > MAX_AVAILABILITY_READS) {
+    throw new InventoryError(
+      "resource-exhausted",
+      `This availability request exceeds the safe ${MAX_AVAILABILITY_READS}-document read budget. Check fewer listings or a shorter date range.`
+    );
+  }
 
+  const results = await Promise.all(contexts.map(async (context) => {
+    if (context.result) return context.result;
+    const { listingId, listing, confirmedAt, resources, legacyDocs } = context;
     const blockRefs = dates.map((date) => db.collection("dayMeta").doc(dayMetaId(listingId, date)));
     const dayRefs = resources.flatMap((resource) =>
       dates.map((date) => db.collection("inventoryDays").doc(inventoryDayId(resource.id, date)))
@@ -218,7 +328,7 @@ async function getAvailability(db, data) {
       readInChunks(db, dayRefs),
     ]);
     const blocked = blockSnaps.some((snapshot) => snapshot.exists && snapshot.data().blocked === true);
-    const legacyConflict = hasLegacyConflict(legacySnap, data.checkIn, data.checkOut, "");
+    const legacyConflict = hasLegacyConflict(legacyDocs, data.checkIn, data.checkOut, "");
     const availability = resources.map((resource, index) => {
       let availableCount = resource.capacity;
       for (let dayIndex = 0; dayIndex < dates.length; dayIndex += 1) {
@@ -403,13 +513,16 @@ async function createBookingInquiry(db, auth, data) {
 
   const bookingRef = db.collection("bookings").doc(bookingId);
   const listingRef = db.collection("listings").doc(listingId);
+  const rateLimitRef = db.collection("bookingInquiryRateLimits")
+    .doc(createHash("sha256").update(uid).digest("hex"));
   const requestedResourceId = data.requestedInventoryResourceId === undefined
     ? "" : validDocumentId(data.requestedInventoryResourceId, "Requested space ID");
   let duplicate = false;
   await db.runTransaction(async (transaction) => {
-    const [existingBooking, listingSnap] = await Promise.all([
+    const [existingBooking, listingSnap, rateLimitSnap] = await Promise.all([
       transaction.get(bookingRef),
       transaction.get(listingRef),
+      transaction.get(rateLimitRef),
     ]);
     if (!listingSnap.exists) throw new InventoryError("not-found", "This listing could not be found.");
     const listing = listingSnap.data();
@@ -501,6 +614,19 @@ async function createBookingInquiry(db, auth, data) {
       return;
     }
 
+    const now = Date.now();
+    const rateLimit = rateLimitSnap.exists ? rateLimitSnap.data() : {};
+    const inWindow = Number.isSafeInteger(rateLimit.windowStartMillis)
+      && now >= rateLimit.windowStartMillis
+      && now - rateLimit.windowStartMillis < BOOKING_INQUIRY_RATE_LIMIT_WINDOW_MS;
+    const inquiryCount = inWindow
+      && Number.isInteger(rateLimit.inquiryCount)
+      && rateLimit.inquiryCount >= 0
+      ? rateLimit.inquiryCount : 0;
+    if (inquiryCount >= BOOKING_INQUIRY_RATE_LIMIT_COUNT) {
+      throw new InventoryError("resource-exhausted", "Inquiry limit reached. Wait a minute before sending more booking requests.");
+    }
+
     await createNotification(transaction, db, {
       recipientId: hostId,
       actorId: uid,
@@ -509,6 +635,13 @@ async function createBookingInquiry(db, auth, data) {
       entityId: bookingId,
       title: "New booking request",
       body: "A traveler requested dates for one of your listings.",
+    });
+    transaction.set(rateLimitRef, {
+      windowStartMillis: inWindow
+        ? rateLimit.windowStartMillis
+        : Math.floor(now / BOOKING_INQUIRY_RATE_LIMIT_WINDOW_MS) * BOOKING_INQUIRY_RATE_LIMIT_WINDOW_MS,
+      inquiryCount: inquiryCount + 1,
+      updatedAt: FieldValue.serverTimestamp(),
     });
     transaction.create(bookingRef, {
       listingId,
@@ -526,6 +659,7 @@ async function createBookingInquiry(db, auth, data) {
       estimatedTotal: estimate.estimatedTotal,
       estimatedTotalCents: estimate.estimatedTotalCents,
       estimateStatus,
+      priceSnapshot: priceSnapshot(price, period),
       pricingBreakdown: {
         baseRent: estimate.baseRent,
         cleaningFee: estimate.cleaningFee,
@@ -551,6 +685,15 @@ async function createBookingInquiry(db, auth, data) {
       note,
       status: "pending",
       createdAt: FieldValue.serverTimestamp(),
+    });
+    recordBookingTransition(transaction, db, {
+      bookingId,
+      previousStatus: null,
+      status: "pending",
+      actorId: uid,
+      actorRole: "traveler",
+      guestId: uid,
+      hostId,
     });
   });
   return { bookingId, duplicate };
@@ -710,6 +853,7 @@ async function acceptSpotResponse(db, auth, data) {
       estimatedTotal: estimate.estimatedTotal,
       estimatedTotalCents: estimate.estimatedTotalCents,
       estimateStatus,
+      priceSnapshot: priceSnapshot(price, period),
       pricingBreakdown: {
         baseRent: estimate.baseRent,
         cleaningFee: estimate.cleaningFee,
@@ -737,6 +881,15 @@ async function acceptSpotResponse(db, auth, data) {
       responseId,
       status: "pending",
       createdAt: fieldValue.serverTimestamp(),
+    });
+    recordBookingTransition(transaction, db, {
+      bookingId,
+      previousStatus: null,
+      status: "pending",
+      actorId: uid,
+      actorRole: "traveler",
+      guestId: uid,
+      hostId,
     });
     transaction.update(responseRef, {
       responseStatus: "accepted",
@@ -769,6 +922,7 @@ async function approveBooking(db, auth, data) {
   const bookingRef = db.collection("bookings").doc(bookingId);
   let assignedResourceId = "";
   let listingId = "";
+  let duplicate = false;
   await db.runTransaction(async (transaction) => {
     const bookingSnap = await transaction.get(bookingRef);
     if (!bookingSnap.exists) throw new InventoryError("not-found", "This booking no longer exists.");
@@ -780,6 +934,11 @@ async function approveBooking(db, auth, data) {
     const listing = listingSnap.data();
     if (listing.hostId !== uid || (booking.hostId && booking.hostId !== uid)) {
       throw new InventoryError("permission-denied", "Only the listing host can approve this inquiry.");
+    }
+    if (booking.status === "approved" || booking.status === "confirmed") {
+      duplicate = true;
+      assignedResourceId = booking.inventoryReservation?.resourceId ?? "";
+      return;
     }
     if (booking.status !== "pending" && booking.status !== "requested") {
       throw new InventoryError("failed-precondition", "Only pending inquiries can be approved.");
@@ -828,7 +987,7 @@ async function approveBooking(db, auth, data) {
       .where("listingId", "==", listingId)
       .where("active", "==", true)
       .limit(MAX_RESOURCES_PER_LISTING + 1);
-    const legacyQuery = legacyBookingQuery(db, listingId);
+    const legacyQuery = legacyBookingQuery(db, listingId, checkIn, checkOut);
     const [resourcesSnap, legacySnap] = await Promise.all([
       transaction.get(resourcesQuery),
       transaction.get(legacyQuery),
@@ -836,7 +995,7 @@ async function approveBooking(db, auth, data) {
     if (resourcesSnap.size > MAX_RESOURCES_PER_LISTING) {
       throw new InventoryError("failed-precondition", "This listing exceeds the configured inventory limit.");
     }
-    if (hasLegacyConflict(legacySnap, checkIn, checkOut, bookingId)) {
+    if (hasLegacyConflict(legacySnap.docs, checkIn, checkOut, bookingId)) {
       throw new InventoryError("failed-precondition", "An existing legacy reservation overlaps these dates; review the calendar before approving.");
     }
     const resources = resourcesSnap.docs.map((entry) => ({ id: entry.id, ...entry.data() }))
@@ -895,6 +1054,8 @@ async function approveBooking(db, auth, data) {
       approvedAt: stamp,
       hostId: uid,
       guestId,
+      cancellationTimeZone: listing.propertyTimeZone,
+      cancellationPolicyVersion: 1,
       inventoryReservation: {
         resourceId: selected.id,
         resourceKind: selected.kind,
@@ -902,6 +1063,15 @@ async function approveBooking(db, auth, data) {
         checkIn,
         checkOut,
       },
+    });
+    recordBookingTransition(transaction, db, {
+      bookingId,
+      previousStatus: booking.status,
+      status: "approved",
+      actorId: uid,
+      actorRole: "host",
+      guestId,
+      hostId: uid,
     });
     if (accessInstructions || exactLocation) {
       transaction.set(db.collection("bookingPrivate").doc(bookingId), {
@@ -932,7 +1102,7 @@ async function approveBooking(db, auth, data) {
     });
     assignedResourceId = selected.id;
   });
-  return { bookingId, listingId, resourceId: assignedResourceId };
+  return { bookingId, listingId, resourceId: assignedResourceId, duplicate };
 }
 
 async function declineBooking(db, auth, data) {
@@ -974,6 +1144,15 @@ async function declineBooking(db, auth, data) {
       hostId,
       guestId,
     });
+    recordBookingTransition(transaction, db, {
+      bookingId,
+      previousStatus: booking.status,
+      status: "declined",
+      actorId: uid,
+      actorRole: "host",
+      guestId,
+      hostId,
+    });
     transaction.delete(db.collection("bookingPrivate").doc(bookingId));
   });
   return { bookingId };
@@ -985,6 +1164,7 @@ async function cancelBooking(db, auth, data) {
   const reason = typeof data?.reason === "string" ? data.reason.trim() : "";
   if (reason.length > 500) throw new InventoryError("invalid-argument", "Cancellation notes may not exceed 500 characters.");
   const bookingRef = db.collection("bookings").doc(bookingId);
+  let duplicate = false;
   await db.runTransaction(async (transaction) => {
     const bookingSnap = await transaction.get(bookingRef);
     if (!bookingSnap.exists) throw new InventoryError("not-found", "This booking no longer exists.");
@@ -1004,13 +1184,19 @@ async function cancelBooking(db, auth, data) {
       throw new InventoryError("permission-denied", "Only the traveler or listing host can cancel this booking.");
     }
     const status = booking.status;
+    if (status === "cancelled") {
+      duplicate = true;
+      return;
+    }
     if (status !== "pending" && status !== "requested" && status !== "approved" && status !== "confirmed") {
       throw new InventoryError("failed-precondition", "Only pending or approved bookings can be cancelled.");
     }
     if ((status === "pending" || status === "requested") && uid !== guestId) {
       throw new InventoryError("failed-precondition", "Hosts should decline pending inquiries instead of cancelling them.");
     }
-    const timeZone = isTimeZone(listing.propertyTimeZone) ? listing.propertyTimeZone : "UTC";
+    const timeZone = isTimeZone(booking.cancellationTimeZone)
+      ? booking.cancellationTimeZone
+      : isTimeZone(listing.propertyTimeZone) ? listing.propertyTimeZone : "UTC";
     let dates = [];
     let dayRefs = [];
     let daySnaps = [];
@@ -1070,6 +1256,16 @@ async function cancelBooking(db, auth, data) {
       ...(booking.hostId ? {} : { hostId }),
       ...(booking.guestId ? {} : { guestId }),
     });
+    recordBookingTransition(transaction, db, {
+      bookingId,
+      previousStatus: status,
+      status: "cancelled",
+      actorId: uid,
+      actorRole: uid === guestId ? "traveler" : "host",
+      guestId,
+      hostId,
+      reasonCode: uid === guestId ? "cancelled_by_traveler" : "cancelled_by_host",
+    });
     transaction.delete(db.collection("bookingPrivate").doc(bookingId));
     if (inventoryReservation) {
       dates.forEach((date, index) => {
@@ -1100,7 +1296,7 @@ async function cancelBooking(db, auth, data) {
       }
     }
   });
-  return { bookingId };
+  return { bookingId, duplicate };
 }
 
 async function setListingDayMeta(db, auth, data) {
@@ -1133,16 +1329,19 @@ async function setListingDayMeta(db, auth, data) {
     const metaRefs = dates.map((date) => db.collection("dayMeta").doc(dayMetaId(listingId, date)));
     const metaSnaps = await Promise.all(metaRefs.map((ref) => transaction.get(ref)));
     if (patch.blocked === true) {
-      const [resourcesSnap, legacySnap] = await Promise.all([
+      const legacyQueries = contiguousDateRanges(dates)
+        .map(([checkIn, checkOut]) => legacyBookingQuery(db, listingId, checkIn, checkOut));
+      const [resourcesSnap, ...legacySnapshots] = await Promise.all([
         transaction.get(db.collection("listingInventory").where("listingId", "==", listingId)
           .where("active", "==", true).limit(MAX_RESOURCES_PER_LISTING + 1)),
-        transaction.get(legacyBookingQuery(db, listingId)),
+        ...legacyQueries.map((query) => transaction.get(query)),
       ]);
       if (resourcesSnap.size > MAX_RESOURCES_PER_LISTING) {
         throw new InventoryError("failed-precondition", "This listing exceeds the configured inventory limit.");
       }
-      if (legacySnap.size > MAX_LEGACY_BOOKINGS) {
-        throw new InventoryError("failed-precondition", "Legacy bookings need review before blocking dates.");
+      const legacyBookings = mergeLegacySnapshots(legacySnapshots);
+      if (legacyBookings.length > MAX_RELEVANT_LEGACY_BOOKINGS) {
+        throw new InventoryError("failed-precondition", "Active legacy reservations need review before blocking these dates.");
       }
       const resources = resourcesSnap.docs.map((entry) => ({ id: entry.id, ...entry.data() }));
       const dayRefs = resources.flatMap((resource) => dates.map((date) =>
@@ -1150,7 +1349,7 @@ async function setListingDayMeta(db, auth, data) {
       ));
       const daySnaps = await Promise.all(dayRefs.map((ref) => transaction.get(ref)));
       const occupied = daySnaps.some((snapshot) => snapshot.exists && snapshot.data().reservedCount > 0)
-        || dates.some((date) => legacySnap.docs.some((entry) => {
+        || dates.some((date) => legacyBookings.some((entry) => {
           const booking = entry.data();
           return !booking.inventoryReservation && isDate(booking.checkIn) && isDate(booking.checkOut)
             && booking.checkIn <= date && date < booking.checkOut;
@@ -1195,6 +1394,8 @@ async function readInChunks(db, refs, chunkSize = 300) {
 
 module.exports = {
   InventoryError,
+  contiguousDateRanges,
+  legacyBookingQuery,
   acceptSpotResponse,
   MAX_BOOKING_NIGHTS,
   createBookingInquiry,

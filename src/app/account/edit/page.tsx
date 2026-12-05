@@ -18,6 +18,8 @@ export default function EditProfilePage() {
   const [state, setState] = useState("");
   const [pageLoading, setPageLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [pageError, setPageError] = useState("");
+  const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     async function loadUser() {
@@ -39,6 +41,7 @@ export default function EditProfilePage() {
         }
       } catch (error) {
         console.error("Failed to load profile for editing:", error);
+        setPageError("Couldn't load your profile. Refresh this page before making changes.");
       } finally {
         setPageLoading(false);
       }
@@ -50,9 +53,10 @@ export default function EditProfilePage() {
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
 
-    if (!user?.uid) return;
+    if (!user?.uid || pageError || pageLoading) return;
 
     setSaving(true);
+    setSaveError("");
 
     try {
       const ref = doc(db, "users", user.uid);
@@ -67,6 +71,7 @@ export default function EditProfilePage() {
       router.refresh();
     } catch (err) {
       console.error("Profile update failed", err);
+      setSaveError("Couldn't save your profile. Check your connection and try again.");
     } finally {
       setSaving(false);
     }
@@ -190,6 +195,8 @@ export default function EditProfilePage() {
             </p>
 
             <form onSubmit={handleSave} className={styles.editForm}>
+              {pageError && <p role="alert">{pageError}</p>}
+              {saveError && <p role="alert">{saveError}</p>}
               <label className={styles.formLabel}>
                 Display Name
                 <input
@@ -221,7 +228,11 @@ export default function EditProfilePage() {
               </label>
 
               <div className={styles.editActions}>
-                <button type="submit" className={styles.primaryBtn} disabled={saving}>
+                <button
+                  type="submit"
+                  className={styles.primaryBtn}
+                  disabled={saving || pageLoading || Boolean(pageError)}
+                >
                   {saving ? "Saving..." : "Save Profile"}
                 </button>
 

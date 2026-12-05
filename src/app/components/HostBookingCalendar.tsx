@@ -785,7 +785,7 @@ export default function HostBookingCalendar({
       )}
 
       <div className={styles.section}>
-        <div className={styles.cardTitle}>Upcoming bookings</div>
+        <div className={styles.cardTitle}>Upcoming approved bookings</div>
 
         {upcoming.length === 0 ? (
           <div className={styles.stateBox}>

@@ -17,7 +17,7 @@ test("demo account password is generated locally rather than embedded in source"
   assert.notEqual(first, second);
 });
 
-test("demo seeding is restricted to loopback emulators and a fixed demo project", () => {
+test("demo seeding is restricted to loopback emulators and matching demo-prefixed projects", () => {
   const valid = validateDemoEnvironment({});
   assert.equal(valid.projectId, DEMO_PROJECT_ID);
   assert.equal(valid.auth.endpoint, "127.0.0.1:9099");
@@ -26,7 +26,18 @@ test("demo seeding is restricted to loopback emulators and a fixed demo project"
 
   assert.throws(
     () => validateDemoEnvironment({ GCLOUD_PROJECT: "rvnb-production" }),
-    /local demo project/
+    /demo-prefixed local project/
+  );
+  assert.equal(validateDemoEnvironment({
+    RVNB_DEMO_PROJECT_ID: "demo-rvnb-fresh-clone",
+    GCLOUD_PROJECT: "demo-rvnb-fresh-clone",
+  }).projectId, "demo-rvnb-fresh-clone");
+  assert.throws(
+    () => validateDemoEnvironment({
+      RVNB_DEMO_PROJECT_ID: "demo-rvnb-fresh-clone",
+      GCLOUD_PROJECT: "demo-rvnb-local",
+    }),
+    /demo-prefixed local project/
   );
   assert.throws(
     () => validateDemoEnvironment({ FIRESTORE_EMULATOR_HOST: "firestore.googleapis.com:443" }),
@@ -34,7 +45,15 @@ test("demo seeding is restricted to loopback emulators and a fixed demo project"
   );
   assert.throws(
     () => validateDemoEnvironment({ GOOGLE_APPLICATION_CREDENTIALS: "service-account.json" }),
-    /without service-account credentials/
+    /without Firebase credentials/
+  );
+  assert.throws(
+    () => validateDemoEnvironment({ FIREBASE_TOKEN: "token" }),
+    /without Firebase credentials/
+  );
+  assert.throws(
+    () => validateDemoEnvironment({ FIREBASE_CONFIG: '{"projectId":"demo-rvnb-local"}' }),
+    /without Firebase credentials/
   );
 });
 

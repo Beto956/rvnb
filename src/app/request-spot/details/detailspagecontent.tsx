@@ -380,9 +380,29 @@ function OwnedDetailsPageContent({ requestId }: DetailsPageContentProps) {
       setSubmitMsgType("error");
       return;
     }
+    if (fullName.trim().length > 120) {
+      setSubmitMsg("Full name may not exceed 120 characters.");
+      setSubmitMsgType("error");
+      return;
+    }
 
     if (!email.trim()) {
       setSubmitMsg("Please enter your email.");
+      setSubmitMsgType("error");
+      return;
+    }
+    if (email.trim().length > 160) {
+      setSubmitMsg("Email may not exceed 160 characters.");
+      setSubmitMsgType("error");
+      return;
+    }
+    if (phone.trim().length > 40) {
+      setSubmitMsg("Phone number may not exceed 40 characters.");
+      setSubmitMsgType("error");
+      return;
+    }
+    if (finalNotes.trim().length > 1000) {
+      setSubmitMsg("Final notes may not exceed 1,000 characters.");
       setSubmitMsgType("error");
       return;
     }
@@ -405,13 +425,13 @@ function OwnedDetailsPageContent({ requestId }: DetailsPageContentProps) {
       await syncAdditionalRvProjection(requestId, user.uid);
 
       const privateFields = {
-        contactName: fullName.trim().slice(0, 120),
-        contactEmail: email.trim().slice(0, 160),
-        contactPhone: phone.trim().slice(0, 40),
+        contactName: fullName.trim(),
+        contactEmail: email.trim(),
+        contactPhone: phone.trim(),
         bestContactMethod,
         openToNearby,
         notifyMatches,
-        finalNotes: finalNotes.trim().slice(0, 1000),
+        finalNotes: finalNotes.trim(),
         priorityPreferences,
       };
 
@@ -769,6 +789,7 @@ function OwnedDetailsPageContent({ requestId }: DetailsPageContentProps) {
                     className={styles.input}
                     type="text"
                     placeholder="Your name"
+                    maxLength={120}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                   />
@@ -780,6 +801,7 @@ function OwnedDetailsPageContent({ requestId }: DetailsPageContentProps) {
                     className={styles.input}
                     type="email"
                     placeholder="you@example.com"
+                    maxLength={160}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                   />
@@ -791,6 +813,7 @@ function OwnedDetailsPageContent({ requestId }: DetailsPageContentProps) {
                     className={styles.input}
                     type="tel"
                     placeholder="(555) 555-5555"
+                    maxLength={40}
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                   />
@@ -856,6 +879,7 @@ function OwnedDetailsPageContent({ requestId }: DetailsPageContentProps) {
               <textarea
                 className={styles.textarea}
                 placeholder="Add any extra notes about your stay, work schedule, team size, preferences, access needs, or ideal setup."
+                maxLength={1000}
                 value={finalNotes}
                 onChange={(e) => setFinalNotes(e.target.value)}
               />

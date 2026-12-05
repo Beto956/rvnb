@@ -45,7 +45,9 @@ function clientIp(req: Request): string {
 // Verifies a Firebase ID token with the Identity Toolkit REST API using the
 // project's existing public API key. No admin credentials are required and the
 // check runs fine on Vercel.
-async function verifyFirebaseIdToken(idToken: string): Promise<string | null> {
+async function verifyFirebaseIdToken(
+  idToken: string
+): Promise<{ uid: string; emailVerified: boolean } | null> {
   const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
   if (!apiKey) return null;
   try {
@@ -61,9 +63,13 @@ async function verifyFirebaseIdToken(idToken: string): Promise<string | null> {
       }
     );
     if (!res.ok) return null;
-    const data = (await res.json()) as { users?: Array<{ localId?: string }> };
-    const uid = data.users?.[0]?.localId;
-    return typeof uid === "string" && uid.length > 0 ? uid : null;
+    const data = (await res.json()) as {
+      users?: Array<{ localId?: string; emailVerified?: boolean }>;
+    };
+    const user = data.users?.[0];
+    return typeof user?.localId === "string" && user.localId.length > 0
+      ? { uid: user.localId, emailVerified: user.emailVerified === true }
+      : null;
   } catch {
     return null;
   }
@@ -95,10 +101,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Sign-in required" }, { status: 401 });
     }
 
-    const uid = await verifyFirebaseIdToken(idToken);
-    if (!uid) {
+    const identity = await verifyFirebaseIdToken(idToken);
+    if (!identity?.emailVerified) {
       return NextResponse.json({ error: "Sign-in required" }, { status: 401 });
     }
+    const { uid } = identity;
 
     if (isRateLimited("uid:" + uid, MAX_PER_USER) || isRateLimited("ip:" + clientIp(req), MAX_PER_IP)) {
       return NextResponse.json(

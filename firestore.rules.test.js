@@ -387,15 +387,70 @@ test("public listing reads fail closed for legacy private fields while owners re
   )));
 });
 
+test("host listing edits reject protected availability fields and arbitrary field injection", async () => {
+  const hostDb = dbAsHost();
+  const listingRef = doc(hostDb, "listings/listing-1");
+  await assertSucceeds(updateDoc(listingRef, { title: "Legitimate host edit" }));
+  for (const fields of [
+    { propertyTimeZone: "UTC" },
+    { availabilityMode: "confirmed_inventory" },
+    { inventoryConfirmedAt: serverTimestamp() },
+    { isDemoRecord: true },
+    { adminOnlyFlag: true },
+    { publicPrivacyVersion: 0 },
+  ]) {
+    await assertFails(updateDoc(listingRef, fields));
+  }
+  const unchanged = await getDoc(listingRef);
+  assert.equal(unchanged.data().title, "Legitimate host edit");
+  assert.equal(unchanged.data().propertyTimeZone, undefined);
+  assert.equal(unchanged.data().availabilityMode, undefined);
+  assert.equal(unchanged.data().inventoryConfirmedAt, undefined);
+  assert.equal(unchanged.data().isDemoRecord, undefined);
+});
+
 test("listing writes reject private address and arrival fields in public documents", async () => {
-  await assertFails(setDoc(doc(dbAsHost(), "listings/public-private-address"), {
-    ...listing("public-private-address", users.host.uid),
-    address: "123 Private Road",
+  const privateFields = [
+    { address: "123 Private Road" },
+    { arrivalInstructions: "Use gate code 1234." },
+    { email: "private@example.test" },
+    { phone: "555-0101" },
+    { contactEmail: "private@example.test" },
+    { contact: { email: "private@example.test", phone: "555-0101" } },
+  ];
+  for (const [index, fields] of privateFields.entries()) {
+    const listingId = `public-private-field-${index}`;
+    await assertFails(setDoc(doc(dbAsHost(), `listings/${listingId}`), {
+      ...listing(listingId, users.host.uid),
+      ...fields,
+    }));
+  }
+});
+
+test("private demo markers are server-managed and cannot be added or changed by hosts", async () => {
+  const hostDb = dbAsHost();
+  await seed("listings/private-demo-marker", {
+    hostId: users.host.uid,
+    title: "Private marker fixture",
+  });
+  const ref = doc(hostDb, "listingPrivate/private-demo-marker");
+  await assertFails(setDoc(ref, {
+    hostId: users.host.uid,
+    accessInstructions: "",
+    isDemoRecord: true,
+    updatedAt: serverTimestamp(),
   }));
-  await assertFails(setDoc(doc(dbAsHost(), "listings/public-arrival-instructions"), {
-    ...listing("public-arrival-instructions", users.host.uid),
-    arrivalInstructions: "Use gate code 1234.",
+  await seed("listingPrivate/private-demo-marker", {
+    hostId: users.host.uid,
+    accessInstructions: "",
+    isDemoRecord: true,
+    updatedAt: new Date(),
+  });
+  await assertFails(updateDoc(ref, {
+    isDemoRecord: false,
+    updatedAt: serverTimestamp(),
   }));
+  assert.equal((await getDoc(ref)).data().isDemoRecord, true);
 });
 
 test("private listing instructions are host-only and listing creation can atomically include them", async () => {
@@ -1116,13 +1171,30 @@ test("typed listings accept bounded itemized pricing and reject malformed pricin
   }));
 });
 
-test("unverified accounts retain profile access but cannot publish listings or send booking inquiries", async () => {
+test("unverified accounts retain profile access but cannot publish listings, host offers, or booking inquiries", async () => {
   const unverifiedUser = { uid: "unverified-guest", email: "unverified@example.com" };
   const unverifiedDb = dbAsUnverified(unverifiedUser);
   await assertSucceeds(setDoc(doc(unverifiedDb, "users/unverified-guest"), { email: unverifiedUser.email, role: "guest", createdAt: new Date() }));
   await assertSucceeds(getDoc(doc(unverifiedDb, "users/unverified-guest")));
+  const injectedUser = { uid: "unverified-injection", email: "injected@example.com" };
+  await assertFails(setDoc(doc(dbAsUnverified(injectedUser), "users/unverified-injection"), {
+    email: injectedUser.email,
+    role: "guest",
+    createdAt: new Date(),
+    owner: true,
+  }));
+  await assertFails(setDoc(doc(dbAsUnverified(injectedUser), "users/unverified-injection"), {
+    email: "different@example.com",
+    role: "host",
+    createdAt: new Date(),
+  }));
   await assertFails(setDoc(doc(unverifiedDb, "bookings/unverified"), pendingBooking("unverified")));
   await assertFails(setDoc(doc(dbAsUnverified(users.host), "listings/unverified"), listing("unverified", users.host.uid)));
+  await assertFails(setDoc(doc(unverifiedDb, "hostOpportunities/unverified-offer"), genericOpportunity({
+    submitterId: unverifiedUser.uid,
+    email: unverifiedUser.email,
+    fullName: "Unverified Traveler",
+  })));
   await seed("bookings/unverified-host-action", pendingBooking("unverified-host-action"));
   await assertFails(updateDoc(doc(dbAsUnverified(users.host), "bookings/unverified-host-action"), { status: "declined", declinedAt: new Date() }));
 });
@@ -2352,11 +2424,15 @@ test("users cannot self-promote to owner through profile writes or look-alike cl
   await assertFails(updateDoc(doc(otherDb, "users/other-1"), { owner: true }));
   await assertFails(updateDoc(doc(otherDb, "users/other-1"), { role: "owner" }));
 
-  // Profile creation does not restrict extra fields, so a user can write an
-  // "owner" field into their own document — but it is meaningless, because
-  // rules only trust the server-managed auth token claim, never document data.
+  // Profile creation rejects owner-like fields and only accepts the safe schema.
   const newUser = { uid: "new-1", email: "n@example.com" };
-  await assertSucceeds(setDoc(doc(dbAs(newUser), "users/new-1"), { email: newUser.email, role: "guest", owner: true, createdAt: new Date() }));
+  const newUserRef = doc(dbAs(newUser), "users/new-1");
+  await assertFails(setDoc(newUserRef, {
+    email: newUser.email, role: "guest", owner: true, createdAt: new Date(),
+  }));
+  await assertSucceeds(setDoc(newUserRef, {
+    email: newUser.email, role: "guest", createdAt: new Date(),
+  }));
   await assertFails(getDocs(collection(dbAs(newUser), "communityReports")));
 
   // Same for a stale profile document carrying an owner field.
@@ -2414,6 +2490,15 @@ test("owner claim does not change existing member and host workflows", async () 
 
 test("marketplace conversations and messages are participant-readable but client writes and reports are denied", async () => {
   await seed("bookings/message-booking", pendingBooking("message-booking"));
+  await seed("bookingEvents/message-event", {
+    bookingId: "message-booking",
+    guestId: users.guest.uid,
+    hostId: users.host.uid,
+    actorId: users.host.uid,
+    previousStatus: "pending",
+    status: "approved",
+    createdAt: new Date(),
+  });
   await seed("conversations/message-booking", {
     bookingId: "message-booking",
     guestId: users.guest.uid,
@@ -2447,10 +2532,24 @@ test("marketplace conversations and messages are participant-readable but client
 
   await assertSucceeds(getDoc(doc(dbAsGuest(), "conversations/message-booking")));
   await assertSucceeds(getDoc(doc(dbAsHost(), "conversations/message-booking")));
+  await assertSucceeds(getDoc(doc(dbAsGuest(), "bookingEvents/message-event")));
+  await assertSucceeds(getDoc(doc(dbAsHost(), "bookingEvents/message-event")));
+  await assertFails(getDoc(doc(dbAsOther(), "bookingEvents/message-event")));
+  await assertFails(updateDoc(doc(dbAsHost(), "bookingEvents/message-event"), { status: "cancelled" }));
+  await assertFails(setDoc(doc(dbAsHost(), "bookingEvents/forged-event"), {
+    bookingId: "message-booking",
+    guestId: users.guest.uid,
+    hostId: users.host.uid,
+    status: "declined",
+  }));
   await assertSucceeds(getDoc(doc(dbAsGuest(), `conversations/${spotResponseId}`)));
   await assertSucceeds(getDoc(doc(dbAsHost(), `conversations/${spotResponseId}`)));
   await assertSucceeds(getDoc(doc(dbAsGuest(), `conversations/${spotResponseId}/messages/message-1`)));
   await assertSucceeds(getDoc(doc(dbAsGuest(), "conversations/message-booking/messages/message-1")));
+  const unverifiedGuestDb = dbAsUnverified(users.guest);
+  await assertFails(getDoc(doc(unverifiedGuestDb, "conversations/message-booking")));
+  await assertFails(getDoc(doc(unverifiedGuestDb, "conversations/message-booking/messages/message-1")));
+  await assertFails(getDoc(doc(unverifiedGuestDb, "bookingEvents/message-event")));
   await assertFails(getDoc(doc(dbAsOther(), "conversations/message-booking")));
   await assertFails(getDoc(doc(dbAsOther(), "conversations/message-booking/messages/message-1")));
   await assertFails(getDoc(doc(dbAsOther(), `conversations/${spotResponseId}`)));
@@ -2491,5 +2590,9 @@ test("marketplace conversations and messages are participant-readable but client
     reporterId: users.guest.uid,
     reason: "other",
   }));
+  await assertFails(getDoc(doc(dbAsGuest(), "messageRateLimits/own-rate-limit")));
+  await assertFails(setDoc(doc(dbAsGuest(), "messageRateLimits/own-rate-limit"), { messageCount: 0 }));
+  await assertFails(getDoc(doc(dbAsGuest(), "bookingInquiryRateLimits/own-rate-limit")));
+  await assertFails(setDoc(doc(dbAsGuest(), "bookingInquiryRateLimits/own-rate-limit"), { inquiryCount: 0 }));
   await assertSucceeds(getDoc(doc(dbAsOwner(), "messageReports/report-1")));
 });

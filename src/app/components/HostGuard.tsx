@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { onAuthStateChanged, User } from "firebase/auth";
 import { auth, db } from "@/lib/firebase";
@@ -29,11 +29,6 @@ type Props = {
 export default function HostGuard({ children, redirectTo }: Props) {
   const router = useRouter();
   const pathname = usePathname();
-
-  const loginRedirect = useMemo(
-    () => redirectTo ?? `/login?next=${encodeURIComponent(pathname || "/host")}`,
-    [redirectTo, pathname]
-  );
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
@@ -97,9 +92,10 @@ export default function HostGuard({ children, redirectTo }: Props) {
   // Redirect if not logged in
   useEffect(() => {
     if (!loading && !authUser) {
-      router.push(loginRedirect);
+      const returnPath = `${pathname || "/host"}${window.location.search}`;
+      router.push(redirectTo ?? `/login?next=${encodeURIComponent(returnPath)}`);
     }
-  }, [loading, authUser, router, loginRedirect]);
+  }, [loading, authUser, router, pathname, redirectTo]);
 
   async function becomeHost() {
     if (!authUser || busy || role !== "guest") return;

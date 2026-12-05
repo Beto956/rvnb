@@ -10,13 +10,13 @@ import { useAuth } from "@/lib/auth-context";
 import HostGuard from "../../../components/HostGuard";
 import HostListingForm, {
   DEFAULT_LISTING_FORM_VALUES,
-  GeocodeResult,
   ListingFormValues,
   backLink,
   buildListingFields,
-  buildLocationFields,
   buildPublicLocationFields,
+  buildPrivateLocationFields,
   geocodeCityState,
+  resolveLocationFields,
   hero,
   heroSub,
   heroTitle,
@@ -51,10 +51,12 @@ export default function NewListingPage() {
 
     setSaving(true);
     try {
-      let geo: GeocodeResult | null = null;
-      if (!values.manualLocationEnabled && c && s) {
-        geo = await geocodeCityState(c, s);
-      }
+      const { location: exactLocation } = await resolveLocationFields(
+        values,
+        c,
+        s,
+        geocodeCityState,
+      );
 
       const basePayload: Record<string, unknown> = {
         hostId: userUid,
@@ -62,7 +64,6 @@ export default function NewListingPage() {
         createdAt: serverTimestamp(),
       };
 
-      const exactLocation = buildLocationFields(values, geo);
       const publicLocation = exactLocation ? buildPublicLocationFields(exactLocation) : null;
       if (exactLocation && !publicLocation) {
         throw new Error("The listing location is outside valid coordinate ranges.");
@@ -79,12 +80,7 @@ export default function NewListingPage() {
       batch.set(doc(db, "listingPrivate", target.id), {
         hostId: userUid,
         accessInstructions: values.privateAccessInstructions.trim(),
-        ...(exactLocation ? {
-          exactLat: exactLocation.lat,
-          exactLng: exactLocation.lng,
-          geocodeAddress: exactLocation.formattedAddress ?? exactLocation.address ?? "",
-          placeId: exactLocation.placeId ?? "",
-        } : {}),
+        ...(exactLocation ? buildPrivateLocationFields(exactLocation) : {}),
         updatedAt: serverTimestamp(),
       });
       await batch.commit();

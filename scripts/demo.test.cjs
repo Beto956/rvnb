@@ -2,7 +2,12 @@
 const assert = require("node:assert/strict");
 const net = require("node:net");
 const test = require("node:test");
-const { demoEnvironment, assertPortFree } = require("./demo.cjs");
+const {
+  demoDataDirectory,
+  demoEnvironment,
+  resolveProjectId,
+  assertPortFree,
+} = require("./demo.cjs");
 const { readFileSync } = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -54,6 +59,23 @@ test("demo startup overrides live Firebase and Maps configuration without changi
   assert.equal(original.NEXT_PUBLIC_FIREBASE_PROJECT_ID, "live-project");
 });
 
+test("alternate demo projects use guarded IDs and separate snapshots from the founder demo", () => {
+  const projectId = resolveProjectId({ RVNB_DEMO_PROJECT_ID: "demo-rvnb-fresh-clone" });
+  const env = demoEnvironment({ RVNB_DEMO_PROJECT_ID: projectId }, projectId);
+  assert.equal(env.NEXT_PUBLIC_FIREBASE_PROJECT_ID, projectId);
+  assert.equal(env.NEXT_PUBLIC_FIREBASE_APP_ID, projectId);
+  assert.equal(env.GCLOUD_PROJECT, projectId);
+  assert.notEqual(demoDataDirectory(projectId), demoDataDirectory("demo-rvnb-local"));
+  assert.throws(() => resolveProjectId({ RVNB_DEMO_PROJECT_ID: "rvnb-production" }), /demo-prefixed/);
+  assert.throws(() => demoDataDirectory("../rvnb-production"), /demo-prefixed/);
+});
+
+test("unqualified Firebase CLI commands default to the isolated demo project", () => {
+  const config = JSON.parse(readFileSync(path.join(__dirname, "..", ".firebaserc"), "utf8"));
+  assert.equal(config.projects.default, "demo-rvnb-local");
+  assert.notEqual(config.projects.default, "rvnb-latest");
+});
+
 test("demo startup refuses an occupied port instead of silently selecting another website", async () => {
   const server = net.createServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -102,12 +124,37 @@ test("demo geocoding returns an explicit unavailable response before any externa
 test("demo response policy permits local emulators but not production APIs or Maps", async () => {
   const demo = loadTypeScript("next.config.ts", { NEXT_PUBLIC_USE_FIREBASE_EMULATORS: "true" }, {}).default;
   const headers = await demo.headers();
-  const policy = headers[0].headers[0];
+  const policy = headers[0].headers.find((header) => header.key === "Content-Security-Policy");
   assert.equal(policy.key, "Content-Security-Policy");
   assert.match(policy.value, /connect-src 'self' http:\/\/127\.0\.0\.1:\*/);
   assert.doesNotMatch(policy.value, /googleapis|https:|firebaseapp|google\.com/);
+  assert.ok(headers[0].headers.some((header) => header.key === "X-Content-Type-Options" && header.value === "nosniff"));
   const normal = loadTypeScript("next.config.ts", { NEXT_PUBLIC_USE_FIREBASE_EMULATORS: "false" }, {}).default;
-  assert.equal((await normal.headers()).length, 0);
+  const normalHeaders = (await normal.headers())[0].headers;
+  const productionPolicy = normalHeaders.find((header) => header.key === "Content-Security-Policy");
+  assert.match(productionPolicy.value, /maps\.googleapis\.com/);
+  assert.match(productionPolicy.value, /firebaseapp/);
+  assert.doesNotMatch(productionPolicy.value, /127\.0\.0\.1|unsafe-eval/);
+  const development = loadTypeScript("next.config.ts", {
+    NODE_ENV: "development",
+    NEXT_PUBLIC_USE_FIREBASE_EMULATORS: "false",
+  }, {}).default;
+  assert.match((await development.headers())[0].headers.find(
+    (header) => header.key === "Content-Security-Policy"
+  ).value, /unsafe-eval/);
+  const projectId = "demo-rvnb-csp-test";
+  const production = loadTypeScript("next.config.ts", {
+    NODE_ENV: "production",
+    NEXT_PUBLIC_USE_FIREBASE_EMULATORS: "false",
+    NEXT_PUBLIC_FIREBASE_PROJECT_ID: projectId,
+  }, {}).default;
+  const productionHeaders = (await production.headers())[0].headers;
+  const callableProductionPolicy = productionHeaders.find((header) => header.key === "Content-Security-Policy");
+  assert.ok(callableProductionPolicy.value.includes(
+    `https://us-central1-${projectId}.cloudfunctions.net`
+  ));
+  assert.doesNotMatch(callableProductionPolicy.value, /https:\/\/\*\.cloudfunctions\.net/);
+  assert.ok(productionHeaders.some((header) => header.key === "Strict-Transport-Security"));
 });
 
 test("unsafe demo configurations fail before Firebase initialization", () => {
