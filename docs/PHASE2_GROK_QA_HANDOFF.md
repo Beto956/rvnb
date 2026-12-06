@@ -514,3 +514,108 @@ upgrade, or Phase 3 work was performed.
 The verified recovery checkpoint is outside the repository at
 `C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-md01-recovery-20261205.zip`;
 the adjacent `.sha256` file records its digest.
+
+## Trusted listing writer retest handoff — 2026-12-05
+
+This is an additive local handoff for the founder-authorized MD-02 / SEC-24
+candidate. The original Grok evidence package, payloads, identifiers, and
+historical findings were not edited. Current local Git baseline:
+`phase-2/core-marketplace` at
+`79aa91cf6ce0f0e031e9d1596386f8318adb3c60`; implementation is synchronized
+in commit `8f4f102` and documentation is pending the reviewed docs commit.
+Local results below are not Grok acceptance. Keep every original independent
+status unchanged until Grok completes its own retest.
+
+### Candidate contract and security boundaries
+
+The supported version-1 write surface is `createListing`, `updateListing`,
+and `updateListingPhotos`. A callable requires an authenticated user, a
+verified-email claim, and a transactionally verified current host profile;
+ownership is derived only from the caller UID. Requests reject unknown keys,
+malformed nested values, unsupported listing types, and invalid photo
+metadata. Functions errors are explicit, not generic internal errors.
+
+Creation atomically creates the public listing, private companion, and
+server-only operation receipt, and requires both listing documents to be
+absent. Public/private orphans fail closed; an owner-matching orphan is not
+overwritten. Updates check public and private ownership and allow only the
+documented validated missing-private repair. Unsafe or ambiguous legacy data
+is rejected, not silently discarded or migrated.
+
+Operation receipts are keyed by SHA-256 of UID + NUL + operation ID. The
+canonical digest recursively sorts object keys, preserves array order, and
+hashes the canonical JSON payload. A receipt binds UID, operation, listing,
+request digest, and original result; create-only semantics return the original
+result on an identical retry and reject operation-ID reuse with different
+input. Receipts are server-only and currently retained without automatic
+expiry pending separate policy approval. Listing content updates use an
+expected `writeRevision`; new records start at 1, validated legacy updates
+start at 0, and stale revisions fail. Photo mutations use a separate expected
+photo fingerprint and do not increment the content revision.
+
+Rules deny direct public listing creation/content changes, all direct
+`listingPrivate` mutations, receipt access, and listing deletion. Public
+read behavior remains. Storage Rules and upload paths were not changed.
+Photo metadata is committed through `updateListingPhotos`; the isolated
+Storage Rules fixture now seeds trusted state and verifies direct client
+metadata changes fail while upload and reference-safe cleanup still work.
+
+### Required independent retest
+
+Use the original harness and evidence as read-only inputs. Use only a fresh
+Node 22 isolated `demo-rvnb-*` Auth/Firestore/Functions/Storage emulator
+project; do not connect to, seed, reset, clean, or migrate the founder's
+persistent demo. Run `npm run test:regression` first and review the local
+results in `docs/PHASE2_FINAL_REPORT.md`.
+
+1. **MD-01:** rerun all 30 original valid create cases through
+   `createListing` v1. Preserve each original identifier, payload, expected
+   result, all five listing types, and location variants.
+2. **MD-02:** rerun all 33 valid cases through the trusted callable path:
+   10 UPDRAW, 17 EDITFORM, and 6 additional retests. Preserve exact original
+   case identifiers, values, transitions, and expected outcomes.
+3. **Denials / SEC-24:** rerun all 305 original denial probes. Use verified,
+   authorized synthetic hosts for malicious-payload validation probes.
+   Keep authentication, verification, role, and ownership cases separate.
+   Require the documented specific Functions or Rules error class for each
+   mapped case and verify no partial public/private writes or receipt writes.
+   Internal errors, timeouts, and Rules expression-limit failures do not count
+   as successful denials.
+4. **Direct-write mapping:** rerun client SDK creation, public/private content
+   mutation, photo metadata, receipt access, and deletion attempts and require
+   Rules denial. Adapt only the transport: valid listing workflows now use the
+   v1 callables; direct-write probes still test the original bypass objective.
+   Preserve public reads and unrelated booking, inventory, and Storage paths.
+5. **Idempotency / concurrency / legacy:** cover identical and changed-payload
+   retries, duplicate IDs, cross-user receipt isolation, stale revisions,
+   competing listing edits, photo/listing races, atomic rollback, private
+   orphans, mismatched companions, and only the explicit safe repair policy.
+   Preserve unknown safe legacy data and reject unsafe/ambiguous records.
+6. **Photos / bookings:** verify authorized upload, ownership/path validation,
+   count and payload boundaries, ordering, removal, and cleanup. Confirm a
+   listing price edit leaves existing booking snapshots, inventory, and
+   reservations unchanged.
+7. **Browser:** create and edit through the actual host UI in a fresh emulator
+   browser session using a verified synthetic host. The completed local
+   walkthrough created and reloaded an edited no-location listing. Emulator
+   mode disabled manual Maps/geocoding integrations; no external Maps request
+   was issued. Do not represent this as live Maps verification.
+
+### Local evidence and boundaries
+
+The adapted local Functions suite reports 39/39 passing tests, including
+MD-01 30/30, MD-02 33/33, and 305/305 mapped denial probes. It also exercises
+SEC-24, photo metadata, receipts, revisions, booking-snapshot preservation,
+and booking contention at N=2, 5, and 10. TypeScript, ESLint, and a
+synthetic-config build are separately recorded in the final report. The
+original external harness remains unchanged; local adapted fixtures are in
+`functions/functions-emulator.test.js`.
+
+No independent acceptance is claimed. No production deployment, production
+inventory/repair, Maps request, dependency upgrade, financial change, or Phase
+3 implementation is authorized. Any production release still requires
+separate approval for least-privilege Functions identity, App Check, abuse and
+cost controls, privacy audit/migration, release sequencing, and smoke checks.
+The verified recovery checkpoint is outside the repository at
+`C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-trusted-listing-writer-recovery-20261205.zip`;
+the adjacent `.sha256` file records its digest.

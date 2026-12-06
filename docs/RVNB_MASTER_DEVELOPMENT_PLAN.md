@@ -2,7 +2,7 @@
 
 **Document status:** Authoritative master plan. Future development sessions must reference and update this document.
 **Created:** 2026-12-03 (Phase 1 session)
-**Last updated:** 2026-12-05 (MD-01 remediation and targeted Grok retest handoff)
+**Last updated:** 2026-12-05 (trusted listing writer implementation and local retest handoff)
 **Supersedes:** `docs/RVNB_COMPREHENSIVE_E2E_VERIFICATION.md` and `docs/RVNB_LOGIC_AUDIT_VERIFIED.md` (both dated 2026-08-15; preserved as historical records — see "Historical documentation" below).
 
 ---
@@ -1797,3 +1797,83 @@ The verified recovery archive is outside this repository at
 its adjacent `.sha256` file records the archive digest. Production access,
 deployment, Maps requests, spending, dependency upgrades, Git synchronization,
 and Phase 3 implementation remain unauthorized.
+
+## 27. Founder-authorized trusted listing writer — 2026-12-05
+
+This addendum records the scoped MD-02 / SEC-24 implementation authorized on
+`phase-2/core-marketplace` at baseline
+`79aa91cf6ce0f0e031e9d1596386f8318adb3c60`. It is local implementation and
+emulator evidence only. Grok's historical findings and independent acceptance
+status are unchanged; Grok must rerun the original package against this
+candidate.
+
+### Architecture and policy
+
+- Version-1 Firebase callables `createListing`, `updateListing`, and
+  `updateListingPhotos` are the client listing-write surface. The five
+  supported listing types use strict allowlists, nested validation, explicit
+  Functions error classes, verified-email claims, and a transactionally
+  checked current host profile. UID ownership comes only from Firebase Auth.
+- Creation requires both `listings/{id}` and `listingPrivate/{id}` to be
+  absent, then creates the public/private pair and operation receipt in one
+  transaction. Existing public or private orphans fail closed; no automatic
+  deletion, overwrite, migration, or production repair is allowed. Updates
+  verify the public and private owner; only validated, compatible missing
+  private companions can be repaired under the documented callable policy.
+- Public coordinates are server-coarsened. Exact coordinates, geocoding
+  metadata, and arrival instructions remain private. Location cases use
+  synthetic fixtures; no external Maps/geocoding request was made.
+- Request digests SHA-256 the JSON serialization of recursively key-sorted
+  objects; array order is preserved. Receipts are UID-scoped, bind operation,
+  listing, digest, and original result, and are create-only/server-only.
+  Identical retries return the original result; operation-ID reuse with
+  different input is rejected. Receipts have no automatic expiry and remain
+  retained pending a separately approved retention policy.
+- Content edits use `writeRevision`, initialize new records at revision 1,
+  initialize validated compatible legacy records at revision 0 before an edit,
+  and reject stale expected revisions. Photo metadata uses its own expected
+  photo fingerprint and transaction checks without changing content revision.
+- Firestore Rules deny direct public listing creation/content changes,
+  `listingPrivate` writes, receipt access, and listing deletion. Public and
+  authorized owner reads remain. Storage upload rules were not changed.
+
+### Writer inventory, compatibility, and isolation
+
+The host create/edit forms now use the v1 callables; photo upload/removal/order
+metadata uses the narrowly scoped photo callable. The Unique Stays surface is
+read-only and continues to use the public read model. Demo seed/privacy
+utilities remain guarded to isolated demo emulator projects. The separate
+inventory callable updates availability configuration only; booking,
+reservation, payment, and financial records are outside this writer.
+Regression evidence verifies prior booking price snapshots are unchanged by a
+listing price edit. No generic CRUD or deletion endpoint was added.
+
+Legacy records are not silently normalized: safe typed records are preserved,
+validated missing-private repair is explicit, and unsafe or ambiguous shapes
+are rejected for separately authorized repair. The existing self-service
+guest-to-host transition remains available through its established flow;
+another user cannot grant a host role by editing a profile.
+
+### Local disposition and rollout boundary
+
+The isolated Functions run passed 39/39 tests, including the original MD-01
+and MD-02 case groups (30/30 and 33/33), all 305 mapped denial probes, orphan,
+receipt, revision, photo, booking-snapshot, and concurrency cases. The final
+full-regression, type-check, lint, and synthetic-build results are recorded in
+`docs/PHASE2_FINAL_REPORT.md`. The actual browser create/edit path was exercised
+with a verified synthetic host in a fresh emulator project; location was
+omitted and emulator mode disabled manual Maps/geocoding integrations; no
+external Maps/geocoding request was issued.
+
+Future production release remains unapproved. The proposed sequence is:
+deploy and verify trusted Functions; schedule a controlled listing-write
+maintenance window; enforce restrictive Firestore Rules; release the
+callable-based client; and verify authorized workflows. Rollback must retain
+restrictive Rules and fail closed. Separate approval is required for a
+least-privilege Functions identity, App Check enforcement, abuse/cost controls,
+production privacy audit and migration, deployment sequencing, and production
+smoke verification. No production access, deployment, migration, dependency
+upgrade, Git synchronization, commit, push, or Phase 3 work was authorized.
+The verified recovery checkpoint is outside the repository at
+`C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-trusted-listing-writer-recovery-20261205.zip`;
+the adjacent `.sha256` file records its digest.

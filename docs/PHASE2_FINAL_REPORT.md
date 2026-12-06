@@ -317,3 +317,169 @@ The verified recovery checkpoint is outside the repository at
 `C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-md01-recovery-20261205.zip`;
 its SHA-256 is recorded in the adjacent `.sha256` file. Grok's original
 independent QA package and historical reports remain preserved.
+
+## Trusted listing writer implementation addendum — 2026-12-05
+
+### Authorization, architecture, and data boundaries
+
+This addendum records the founder-authorized local implementation on
+`phase-2/core-marketplace`, starting at
+`79aa91cf6ce0f0e031e9d1596386f8318adb3c60`. Implementation is synchronized in
+the separate implementation commit; the documentation commit follows this
+review and should preserve the original evidence as read-only history.
+The historical Phase 2 findings, original Grok evidence, and original
+independent statuses are preserved. Local results are not independent Grok
+acceptance.
+
+The client now uses version-1 Firebase callables `createListing`,
+`updateListing`, and `updateListingPhotos`. They require an authenticated
+caller, verified-email claim, and transactionally verified current host
+profile. The owner UID is derived only from Firebase Auth. Strict validation
+covers all five supported types, nested schemas, unknown keys, location
+privacy, payload bounds, and photo metadata; errors map to explicit Functions
+error classes.
+
+Creation requires both public and private listing documents to be absent and
+atomically creates the public/private pair and its operation receipt. Existing
+public or private orphans fail closed, including owner-matching orphans; there
+is no automatic overwrite, deletion, migration, or production repair. Updates
+verify both document owners; only the documented validated missing-private
+repair is allowed. Unsafe or ambiguous legacy records are rejected, and
+compatible data is preserved.
+
+Public coordinates are server-coarsened. Exact coordinates, geocoding metadata,
+and arrival instructions remain private. Location/privacy acceptance uses
+synthetic records; no external Maps or geocoding request was made.
+
+Receipts use a UID-scoped SHA-256 identifier derived from UID + NUL +
+operation ID and bind the UID, operation, listing, canonical request digest,
+and original result. Digest canonicalization recursively sorts object keys,
+preserves array order, and SHA-256 hashes canonical JSON. Receipts are
+create-only and server-only; an identical retry returns the original result,
+while reusing an operation ID with changed input is rejected. There is no
+automatic receipt expiry; retention policy requires separate approval.
+
+New listings start at `writeRevision` 1. Validated compatible legacy updates
+initialize at revision 0 before applying an edit; stale expected revisions
+fail. Photo mutations use a separate expected photo fingerprint and
+transaction checks without changing content revision. No generic CRUD or
+listing-deletion callable exists.
+
+Firestore Rules now deny direct client creation/content writes to `listings`,
+all direct `listingPrivate` mutations, receipt access, and listing deletion.
+Authorized reads and unrelated workflows remain. Storage Rules and upload
+paths were not changed. The host create/edit forms call the trusted writer;
+photo metadata changes use the photo callable. Demo seed/privacy utilities
+remain restricted to isolated demo emulator projects. The separate inventory
+callable remains limited to availability configuration. Listing writes do
+not write bookings, reservation ledgers, payment, or financial records;
+regression verifies a listing price edit leaves an existing booking price
+snapshot unchanged.
+
+The existing self-service guest-to-host transition remains available through
+its established flow. A caller cannot grant another user host status by
+editing that user's profile; callables recheck the current host role. If
+owner approval is intended to be required before a user can become a host,
+that is a separate policy decision.
+
+### Acceptance and regression results
+
+All acceptance below is local, isolated, and uncommitted:
+
+| Gate | Result |
+|---|---|
+| MD-01 trusted creation | 30/30 original valid cases passed through `createListing`, preserving case identifiers and form-built values across five types and location variants. |
+| MD-02 trusted edits | 33/33 original valid cases passed through v1 callables: 10 UPDRAW, 17 EDITFORM, and 6 additional retests. |
+| SEC-24 / mapped security denials | 305/305 original probes produced mapped specific denials, with no partial public/private/receipt writes. Malicious-payload probes used verified authorized hosts; authentication and authorization probes remained separate. |
+| Functions acceptance/regressions | 39/39 passed, including orphan/companion handling, receipt retry and reuse, stale/concurrent revisions, photo metadata, booking snapshot preservation, and booking contention at N=2, N=5, and N=10. |
+| Unit tests | 127 passed; 3 emulator-only tests skipped; 0 failed. |
+| Firestore emulator integration | 39/39 passed. |
+| Auth emulator | 1/1 passed. |
+| Firestore Rules | 104 passed; 3 emulator-only tests skipped; 0 failed. |
+| Storage Rules | 8/8 passed. |
+| Functions emulator | 39/39 passed. |
+| Demo launcher | 8/8 passed. |
+| Full regression aggregate | `npm run test:regression` on Node v22.23.5: 326 passed, 6 skipped, 0 failed (332 total). |
+| TypeScript | `npm exec -- tsc --noEmit` passed on Node v22.23.5. |
+| ESLint | `npm run lint` passed: 0 errors, 25 warnings. |
+| Synthetic production build | `npm run build` passed on Node v22.23.5 with synthetic Firebase config and explicitly blank Maps/geocoding keys. |
+| Diff integrity | `git diff --check` passed; no staged changes. |
+
+The actual browser workflow was exercised in an isolated `demo-rvnb-*`
+emulator project using a synthetic verified host. The host created a listing,
+edited title, price, and private arrival instructions, then reloaded the edit
+form and saw the saved values. A stale pre-verification token was correctly
+denied; reauthentication refreshed the verified token and the workflow then
+succeeded. The emulator-mode local geocode path displayed its disabled warning;
+no location was submitted and no external Maps/geocoding request was made.
+This is not live Maps verification.
+
+An intermediate build attempt set the emulator-only Firebase flag during a
+production build and was correctly blocked by the existing demo-mode guard.
+The final production-mode build disabled emulator mode and explicitly blanked
+both Maps/geocoding keys; it passed without requiring external Maps services.
+
+An initial full-regression attempt exposed stale Rules fixtures that still
+expected direct listing writes. The fixtures were updated to seed test-only
+trusted state and assert direct client writes are denied; the final targeted
+and complete Node 22 runs then passed. This does not change application
+behavior or relax validation.
+
+### Changed-file inventory
+
+**Implementation and regression files (16):**
+
+- `firestore.rules`
+- `firestore.rules.test.js`
+- `storage.rules.test.js`
+- `functions/functions-emulator.test.js`
+- `functions/index.js`
+- `functions/listings.js` (new)
+- `host-listing-location.test.js`
+- `listing-photos.test.js`
+- `unique-stays.test.js`
+- `package.json`
+- `src/app/components/ListingPhotoEditor.tsx`
+- `src/app/host/listings/[id]/edit/page.tsx`
+- `src/app/host/listings/new/page.tsx`
+- `src/lib/listing-photo-storage.ts`
+- `src/lib/listing-types.ts`
+- `src/lib/listing-write-client.ts` (new)
+
+**Documentation files (4):**
+
+- `docs/RVNB_MASTER_DEVELOPMENT_PLAN.md`
+- `docs/PHASE2_FINAL_REPORT.md`
+- `docs/PHASE2_FINAL_ACCEPTANCE_RECONCILIATION.csv`
+- `docs/PHASE2_GROK_QA_HANDOFF.md`
+
+The reconciliation CSV has six additive `LOCAL-*` evidence rows. Its prior
+rows and independent results remain unchanged; new rows mark Grok status as
+not rerated and require independent retest.
+
+### Rollout, recovery, and outstanding work
+
+No production access or release is authorized. The proposed future sequence
+is: deploy and verify trusted Functions; schedule a controlled listing-write
+maintenance window; enforce restrictive Firestore Rules; release the
+callable-based client; then verify authorized production workflows. Rollback
+must preserve restrictive Rules and fail closed. Before any production
+deployment, separate approval is required for least-privilege Functions
+identity, App Check enforcement, abuse/cost controls, production privacy audit
+and migration, deployment sequence, and production smoke verification.
+
+The outside-repository recovery archive is
+`C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-trusted-listing-writer-recovery-20261205.zip`;
+the adjacent `.sha256` file records the verified archive digest. No commit,
+push, merge, deployment,
+dependency upgrade, production migration, external Maps request, spending
+change, or Phase 3 work occurred. The reported VS Code interface changes
+remain unresolved; actual Git state was checked independently and no
+historical changes were applied, discarded, or undone.
+
+Grok should use the original evidence package read-only and rerun all 30
+MD-01 valid cases, all 33 MD-02 valid cases, and all 305 mapped denial probes.
+Keep original IDs and payloads, require exact expected error classes and
+no-partial-write checks, rerun direct-write/Storage/photo/booking regressions,
+and record independent results without reclassifying original statuses.
+Detailed mapping and procedure are in `docs/PHASE2_GROK_QA_HANDOFF.md`.
