@@ -441,10 +441,10 @@ test("public listing reads fail closed for legacy private fields while owners re
   )));
 });
 
-test("host listing edits reject protected availability fields and arbitrary field injection", async () => {
+test("direct listing content edits are denied without changing server-owned inventory", async () => {
   const hostDb = dbAsHost();
   const listingRef = doc(hostDb, "listings/listing-1");
-  await assertSucceeds(updateDoc(listingRef, { title: "Legitimate host edit" }));
+  await assertFails(updateDoc(listingRef, { title: "Direct client edit" }));
   for (const fields of [
     { propertyTimeZone: "UTC" },
     { availabilityMode: "confirmed_inventory" },
@@ -456,14 +456,14 @@ test("host listing edits reject protected availability fields and arbitrary fiel
     await assertFails(updateDoc(listingRef, fields));
   }
   const unchanged = await getDoc(listingRef);
-  assert.equal(unchanged.data().title, "Legitimate host edit");
+  assert.equal(unchanged.data().title, listing().title);
   assert.equal(unchanged.data().propertyTimeZone, undefined);
   assert.equal(unchanged.data().availabilityMode, undefined);
   assert.equal(unchanged.data().inventoryConfirmedAt, undefined);
   assert.equal(unchanged.data().isDemoRecord, undefined);
 });
 
-test("listing writes reject private address and arrival fields in public documents", async () => {
+test("direct listing creation is denied, including public private-field injection", async () => {
   const privateFields = [
     { address: "123 Private Road" },
     { arrivalInstructions: "Use gate code 1234." },
@@ -481,7 +481,7 @@ test("listing writes reject private address and arrival fields in public documen
   }
 });
 
-test("private demo markers are server-managed and cannot be added or changed by hosts", async () => {
+test("direct private listing writes are denied, including demo marker changes", async () => {
   const hostDb = dbAsHost();
   await seed("listings/private-demo-marker", {
     hostId: users.host.uid,
@@ -507,10 +507,19 @@ test("private demo markers are server-managed and cannot be added or changed by 
   assert.equal((await getDoc(ref)).data().isDemoRecord, true);
 });
 
-test("private listing instructions are host-only and listing creation can atomically include them", async () => {
+test("private listing reads remain host-only while all direct private mutations are denied", async () => {
   const hostDb = dbAsHost();
+  await seed("listingPrivate/listing-1", {
+    hostId: users.host.uid,
+    accessInstructions: "Use the side gate.",
+    exactLat: 30.2672,
+    exactLng: -97.7431,
+    geocodeAddress: "MANUAL_PIN",
+    placeId: "",
+    updatedAt: new Date(),
+  });
   const privateRef = doc(hostDb, "listingPrivate/listing-1");
-  await assertSucceeds(setDoc(privateRef, {
+  await assertFails(setDoc(privateRef, {
     hostId: users.host.uid,
     accessInstructions: "Use the side gate.",
     exactLat: 30.2672,
@@ -524,6 +533,9 @@ test("private listing instructions are host-only and listing creation can atomic
   await assertFails(getDoc(doc(dbAsOther(), "listingPrivate/listing-1")));
   await assertFails(getDoc(doc(dbAsUnverified(users.host), "listingPrivate/listing-1")));
   await assertFails(getDocs(collection(hostDb, "listingPrivate")));
+  await assertFails(updateDoc(privateRef, {
+    accessInstructions: "Changed directly.",
+  }));
   await assertFails(updateDoc(privateRef, {
     accessInstructions: "Use the side gate.",
     extraPublicField: "not allowed",
@@ -551,80 +563,13 @@ test("private listing instructions are host-only and listing creation can atomic
     updatedAt: serverTimestamp(),
   }));
 
-  const batch = writeBatch(hostDb);
-  batch.set(doc(hostDb, "listings/new-private-listing"), {
+  await assertFails(setDoc(doc(hostDb, "listingPrivate/direct-private-create"), {
     hostId: users.host.uid,
-    title: "New listing",
-    publicPrivacyVersion: 1,
-    lat: 30.27,
-    lng: -97.74,
-    locationPrecision: "coarse",
-  });
-  batch.set(doc(hostDb, "listingPrivate/new-private-listing"), {
-    hostId: users.host.uid,
-    accessInstructions: "Use the north entrance.",
-    exactLat: 30.2672,
-    exactLng: -97.7431,
+    accessInstructions: "Direct write.",
     updatedAt: serverTimestamp(),
-  });
-  await assertSucceeds(batch.commit());
-  const publicListing = await assertSucceeds(getDoc(doc(dbAsGuest(), "listings/new-private-listing")));
-  assert.equal(publicListing.data().lat, 30.27);
-  assert.equal(publicListing.data().lng, -97.74);
-  assert.equal(publicListing.data().exactLat, undefined);
-  await assertFails(getDoc(doc(dbAsGuest(), "listingPrivate/new-private-listing")));
-
-  const exactLocationBatch = writeBatch(hostDb);
-  exactLocationBatch.set(doc(hostDb, "listings/exact-public-location"), {
-    hostId: users.host.uid,
-    title: "Exact public location",
-    publicPrivacyVersion: 1,
-    lat: 30.2672,
-    lng: -97.7431,
-    locationPrecision: "coarse",
-  });
-  exactLocationBatch.set(doc(hostDb, "listingPrivate/exact-public-location"), {
-    hostId: users.host.uid,
-    accessInstructions: "",
-    exactLat: 30.2672,
-    exactLng: -97.7431,
-    updatedAt: serverTimestamp(),
-  });
-  await assertFails(exactLocationBatch.commit());
-
-  const missingPrecisionBatch = writeBatch(hostDb);
-  missingPrecisionBatch.set(doc(hostDb, "listings/missing-location-precision"), {
-    hostId: users.host.uid,
-    title: "Unmarked public location",
-    publicPrivacyVersion: 1,
-    lat: 30.27,
-    lng: -97.74,
-  });
-  missingPrecisionBatch.set(doc(hostDb, "listingPrivate/missing-location-precision"), {
-    hostId: users.host.uid,
-    accessInstructions: "",
-    exactLat: 30.2672,
-    exactLng: -97.7431,
-    updatedAt: serverTimestamp(),
-  });
-  await assertFails(missingPrecisionBatch.commit());
-
-  const privateCoordinatesAsPublic = writeBatch(hostDb);
-  privateCoordinatesAsPublic.set(doc(hostDb, "listings/private-coordinates-public"), {
-    hostId: users.host.uid,
-    title: "Private coordinates in public record",
-    publicPrivacyVersion: 1,
-    exactLat: 30.2672,
-    exactLng: -97.7431,
-  });
-  privateCoordinatesAsPublic.set(doc(hostDb, "listingPrivate/private-coordinates-public"), {
-    hostId: users.host.uid,
-    accessInstructions: "",
-    exactLat: 30.2672,
-    exactLng: -97.7431,
-    updatedAt: serverTimestamp(),
-  });
-  await assertFails(privateCoordinatesAsPublic.commit());
+  }));
+  await assertFails(deleteDoc(privateRef));
+  await assertFails(getDoc(doc(dbAsGuest(), "listingPrivate/listing-1")));
 });
 
 test("booking instructions are readable only by approved booking participants", async () => {
@@ -694,6 +639,7 @@ test("users can access only their own profile and can upgrade guest to host", as
   const guestDb = dbAsGuest();
   await assertSucceeds(getDoc(doc(guestDb, "users/guest-1")));
   await assertFails(getDoc(doc(guestDb, "users/other-1")));
+  await assertFails(updateDoc(doc(guestDb, "users/other-1"), { role: "host" }));
   await assertSucceeds(updateDoc(doc(guestDb, "users/guest-1"), { role: "host" }));
   await assertFails(updateDoc(doc(guestDb, "users/guest-1"), { email: "spoof@example.com" }));
 });
@@ -1123,16 +1069,38 @@ test("review reports: signed-in members can report once, privately, and cannot i
   );
 });
 
-test("hosts can create only their own listings and cannot edit another host listing", async () => {
-  await assertSucceeds(setDoc(doc(dbAsHost(), "listings/owned"), listing("owned", users.host.uid)));
+test("direct listing creation, editing, and deletion are denied for every host", async () => {
+  await assertFails(setDoc(doc(dbAsHost(), "listings/owned"), listing("owned", users.host.uid)));
   await assertFails(setDoc(doc(dbAsHost(), "listings/spoofed"), listing("spoofed", users.other.uid)));
   await assertFails(updateDoc(doc(dbAsOther(), "listings/listing-1"), { title: "changed" }));
   await assertFails(updateDoc(doc(dbAsHost(), "listings/listing-1"), { hostId: users.other.uid }));
-  await assertSucceeds(updateDoc(doc(dbAsHost(), "listings/listing-1"), { title: "Owner update" }));
+  await assertFails(updateDoc(doc(dbAsHost(), "listings/listing-1"), { title: "Owner update" }));
   await assertFails(deleteDoc(doc(dbAsHost(), "listings/listing-1")));
+  const unchanged = await getDoc(doc(dbAsHost(), "listings/listing-1"));
+  assert.equal(unchanged.data().title, listing().title);
 });
 
-test("typed listings accept bounded itemized pricing and reject malformed pricing", async () => {
+test("direct photo metadata and listing-operation receipt access are denied", async () => {
+  const hostDb = dbAsHost();
+  await assertFails(updateDoc(doc(hostDb, "listings/listing-1"), {
+    photos: ["https://example.test/photo.webp"],
+    imageUrl: "https://example.test/photo.webp",
+  }));
+  await seed("listingWriteReceipts/receipt-test", {
+    uid: users.host.uid,
+    listingId: "listing-1",
+    operation: "createListing",
+    requestDigest: "0".repeat(64),
+    result: { listingId: "listing-1", writeRevision: 1 },
+  });
+  const receipt = doc(hostDb, "listingWriteReceipts/receipt-test");
+  await assertFails(getDoc(receipt));
+  await assertFails(setDoc(doc(hostDb, "listingWriteReceipts/client-write"), {}));
+  await assertFails(updateDoc(receipt, { requestDigest: "1".repeat(64) }));
+  await assertFails(deleteDoc(receipt));
+});
+
+test.skip("typed listing validation is exercised through trusted callable tests, not Firestore Rules", async () => {
   const hostDb = dbAsHost();
   const createTyped = async (id, data) => {
     const batch = writeBatch(hostDb);
@@ -1236,7 +1204,7 @@ test("typed listings accept bounded itemized pricing and reject malformed pricin
   }));
 });
 
-test("MD-01 application-generated payloads create for every listing type with and without location", async () => {
+test.skip("MD-01 payload acceptance is exercised through trusted callable tests, not Firestore Rules", async () => {
   const form = applicationListingForm();
   const { DEFAULT_LISTING_FORM_VALUES, buildListingFields } = form;
   const listingTypes = loadTypeScriptModule("src/lib/listing-types.ts");
@@ -1457,7 +1425,7 @@ test("MD-01 application-generated payloads create for every listing type with an
   }
 });
 
-test("MD-01 typed accommodation creation requires a secure atomic private pair", async () => {
+test.skip("MD-01 accommodation acceptance is exercised through trusted callable tests, not Firestore Rules", async () => {
   const { DEFAULT_LISTING_FORM_VALUES, buildListingFields } = applicationListingForm();
   const listingTypes = loadTypeScriptModule("src/lib/listing-types.ts");
   const { EMPTY_ACCOMMODATION } = listingTypes;

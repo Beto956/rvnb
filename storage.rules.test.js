@@ -4,7 +4,7 @@ const { randomUUID } = require("node:crypto");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { initializeTestEnvironment, assertSucceeds, assertFails } = require("@firebase/rules-unit-testing");
-const { doc, serverTimestamp, setDoc, updateDoc, writeBatch } = require("firebase/firestore");
+const { doc, serverTimestamp, setDoc, updateDoc } = require("firebase/firestore");
 const { ref, uploadBytes, deleteObject, getBytes, listAll } = require("firebase/storage");
 
 const projectId = "demo-rvnb-listing-photos";
@@ -89,27 +89,36 @@ test("typed accommodation reuses owner photo uploads and reference-safe cleanup"
   const listingId = "typed-listing";
   path = `listingPhotos/owner/${listingId}/${file}`;
   const listingRef = doc(ownerDb, `listings/${listingId}`);
-  const batch = writeBatch(ownerDb);
-  batch.set(listingRef, {
-    hostId: "owner", publicPrivacyVersion: 1, listingType: "cabin", title: "Demo cabin", city: "Austin", state: "TX",
-    description: "Local emulator fixture only", price: 90, pricingType: "Night", stayAmenities: { wifi: "shared" },
-    accommodation: {
-      maxGuests: 2, bedrooms: 0, sleepingAreas: 1, bathrooms: 1,
-      beds: { single: 0, double: 0, queen: 1, king: 0, bunk: 0, sofa: 0 },
-      checkInFrom: "", checkInTo: "", checkOutBy: "", houseRules: "", rvType: "", rvLengthFt: null,
-      utilityNotes: "", accessNotes: "",
-    },
+  await env.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    await setDoc(doc(db, `listings/${listingId}`), {
+      hostId: "owner", publicPrivacyVersion: 1, listingType: "cabin", title: "Demo cabin", city: "Austin", state: "TX",
+      description: "Local emulator fixture only", price: 90, pricingType: "Night", stayAmenities: { wifi: "shared" },
+      accommodation: {
+        maxGuests: 2, bedrooms: 0, sleepingAreas: 1, bathrooms: 1,
+        beds: { single: 0, double: 0, queen: 1, king: 0, bunk: 0, sofa: 0 },
+        checkInFrom: "", checkInTo: "", checkOutBy: "", houseRules: "", rvType: "", rvLengthFt: null,
+        utilityNotes: "", accessNotes: "",
+      },
+    });
+    await setDoc(doc(db, `listingPrivate/${listingId}`), {
+      hostId: "owner",
+      accessInstructions: "",
+      updatedAt: serverTimestamp(),
+    });
   });
-  batch.set(doc(ownerDb, `listingPrivate/${listingId}`), {
-    hostId: "owner",
-    accessInstructions: "",
-    updatedAt: serverTimestamp(),
-  });
-  await assertSucceeds(batch.commit());
   await assertSucceeds(upload("owner"));
   await assertFails(upload("other"));
-  await assertSucceeds(updateDoc(listingRef, { photos: ["https://example.test/demo.webp"], photoPaths: [path] }));
+  await assertFails(updateDoc(listingRef, { photos: ["https://example.test/demo.webp"], photoPaths: [path] }));
+  await env.withSecurityRulesDisabled(async context => {
+    await updateDoc(doc(context.firestore(), `listings/${listingId}`), {
+      photos: ["https://example.test/demo.webp"], photoPaths: [path],
+    });
+  });
   await assertFails(deleteObject(ref(storage("owner"), path)));
-  await assertSucceeds(updateDoc(listingRef, { photos: [], photoPaths: [] }));
+  await assertFails(updateDoc(listingRef, { photos: [], photoPaths: [] }));
+  await env.withSecurityRulesDisabled(async context => {
+    await updateDoc(doc(context.firestore(), `listings/${listingId}`), { photos: [], photoPaths: [] });
+  });
   await assertSucceeds(deleteObject(ref(storage("owner"), path)));
 });

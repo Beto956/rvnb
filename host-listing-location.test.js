@@ -4,8 +4,6 @@ const test = require("node:test");
 const { readFileSync } = require("node:fs");
 const ts = require("typescript");
 const vm = require("node:vm");
-const { initializeApp, deleteApp } = require("firebase/app");
-const { deleteField, doc, getFirestore, serverTimestamp, writeBatch } = require("firebase/firestore");
 
 function load(file, dependencies = {}) {
   const exports = {};
@@ -69,32 +67,12 @@ test("reopening and editing unrelated listing fields restores the private manual
   assert.equal(result.location.lng, -97.7431);
 });
 
-test("listing edit uses a merge write for private location deletion sentinels", async () => {
+test("listing edit routes content and exact location through the trusted callable", async () => {
   const editPage = readFileSync("src/app/host/listings/[id]/edit/page.tsx", "utf8");
-  assert.match(editPage, /setPrivateListingDocument\(batch, doc\(db, "listingPrivate", listingId\),/);
-
-  const app = initializeApp(
-    { projectId: "demo-rvnb-location-write-test" },
-    "listing-location-write-test",
-  );
-  try {
-    const db = getFirestore(app);
-    const batch = writeBatch(db);
-    assert.doesNotThrow(() => location.setPrivateListingDocument(
-      batch,
-      doc(db, "listingPrivate", "synthetic-listing"),
-      {
-        hostId: "synthetic-host",
-        exactLat: deleteField(),
-        exactLng: deleteField(),
-        geocodeAddress: deleteField(),
-        placeId: deleteField(),
-        updatedAt: serverTimestamp(),
-      },
-    ));
-  } finally {
-    await deleteApp(app);
-  }
+  assert.match(editPage, /const result = await updateListing\(/);
+  assert.match(editPage, /privateFields: ListingPrivateFields/);
+  assert.match(editPage, /exactLocation: exactLocation \?/);
+  assert.doesNotMatch(editPage, /writeBatch|setPrivateListingDocument|deleteField/);
 });
 
 test("ordinary location lookup uses only the supplied mocked geocoder", async () => {

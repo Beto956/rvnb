@@ -3,9 +3,10 @@
 import React, { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { doc, collection, serverTimestamp, writeBatch } from "firebase/firestore";
+import { doc, collection, getDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
+import { createListing, updateListing, type ListingPrivateFields } from "@/lib/listing-write-client";
 
 import HostGuard from "../../../components/HostGuard";
 import HostListingForm, {
@@ -13,8 +14,6 @@ import HostListingForm, {
   ListingFormValues,
   backLink,
   buildListingFields,
-  buildPublicLocationFields,
-  buildPrivateLocationFields,
   geocodeCityState,
   resolveLocationFields,
   hero,
@@ -31,7 +30,32 @@ export default function NewListingPage() {
 
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<string>("");
-  const created = useRef<{ uid: string; id: string; saved: boolean } | null>(null);
+  const created = useRef<{
+    uid: string;
+    id: string;
+    saved: boolean;
+    writeRevision: number;
+    pending: { signature: string; operationId: string } | null;
+  } | null>(null);
+
+  function privateFields(values: ListingFormValues, exactLocation: Awaited<ReturnType<typeof resolveLocationFields>>["location"]): ListingPrivateFields {
+    return {
+      accessInstructions: values.privateAccessInstructions.trim(),
+      exactLocation: exactLocation ? {
+        lat: exactLocation.lat,
+        lng: exactLocation.lng,
+        geocodeAddress: exactLocation.geocodeAddress ?? exactLocation.formattedAddress ?? "",
+        placeId: exactLocation.placeId ?? "",
+      } : null,
+    };
+  }
+
+  function operationIdFor(target: NonNullable<typeof created.current>, signature: string): string {
+    if (target.pending?.signature === signature) return target.pending.operationId;
+    const operationId = crypto.randomUUID();
+    target.pending = { signature, operationId };
+    return operationId;
+  }
 
   async function handleCreate(values: ListingFormValues) {
     setStatus("");
@@ -58,33 +82,80 @@ export default function NewListingPage() {
         geocodeCityState,
       );
 
-      const basePayload: Record<string, unknown> = {
-        hostId: userUid,
-        ...buildListingFields(values),
-        createdAt: serverTimestamp(),
-      };
-
-      const publicLocation = exactLocation ? buildPublicLocationFields(exactLocation) : null;
-      if (exactLocation && !publicLocation) {
-        throw new Error("The listing location is outside valid coordinate ranges.");
-      }
-      if (publicLocation) Object.assign(basePayload, publicLocation);
+      const publicFields = buildListingFields(values);
+      delete publicFields.publicPrivacyVersion;
+      const privatePayload = privateFields(values, exactLocation);
 
       if (!created.current || created.current.uid !== userUid) {
-        created.current = { uid: userUid, id: doc(collection(db, "listings")).id, saved: false };
+        created.current = {
+          uid: userUid,
+          id: doc(collection(db, "listings")).id,
+          saved: false,
+          writeRevision: 0,
+          pending: null,
+        };
       }
       const target = created.current;
-      if (target.saved) delete basePayload.createdAt;
-      const batch = writeBatch(db);
-      batch.set(doc(db, "listings", target.id), basePayload, { merge: true });
-      batch.set(doc(db, "listingPrivate", target.id), {
-        hostId: userUid,
-        accessInstructions: values.privateAccessInstructions.trim(),
-        ...(exactLocation ? buildPrivateLocationFields(exactLocation) : {}),
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-      target.saved = true;
+      let createdNow = false;
+      if (!target.saved) {
+        const requestBase = {
+          schemaVersion: 1 as const,
+          listingId: target.id,
+          publicFields,
+          privateFields: privatePayload,
+        };
+        const signature = JSON.stringify(requestBase);
+        const opId = operationIdFor(target, signature);
+        try {
+          const result = await createListing({ ...requestBase, operationId: opId });
+          target.saved = true;
+          target.writeRevision = result.writeRevision;
+          target.pending = null;
+          createdNow = true;
+        } catch (error) {
+          const code = (error as { code?: string })?.code;
+          if (code !== "functions/already-exists") throw error;
+          const [listing, privateListing] = await Promise.all([
+            getDoc(doc(db, "listings", target.id)),
+            getDoc(doc(db, "listingPrivate", target.id)),
+          ]);
+          if (!listing.exists() || listing.data().hostId !== userUid
+            || (privateListing.exists() && privateListing.data().hostId !== userUid)) {
+            throw error;
+          }
+          target.saved = true;
+          target.writeRevision = privateListing.exists()
+            && Number.isSafeInteger(privateListing.data().writeRevision)
+            ? privateListing.data().writeRevision : 0;
+        }
+      }
+
+      if (!createdNow) {
+        const allPublicKeys = [
+          "title", "city", "state", "price", "pricingType", "pricing", "description",
+          "nearbyAttractions", "listingType", "maxLengthFt", "hookups", "rvCompatibility",
+          "power", "water", "sewer", "laundry", "wifi", "petsAllowed", "firePit",
+          "picnicTable", "pullThrough", "trashPickup", "securityCameras", "gym",
+          "bathrooms", "showers", "accommodation", "stayAmenities",
+        ];
+        const publicPatch = Object.fromEntries(allPublicKeys.map((key) => [
+          key,
+          Object.prototype.hasOwnProperty.call(publicFields, key) ? publicFields[key] : null,
+        ]));
+        const updateBase = {
+          schemaVersion: 1 as const,
+          listingId: target.id,
+          expectedRevision: target.writeRevision,
+          publicPatch,
+          privateFields: privatePayload,
+        };
+        const signature = JSON.stringify(updateBase);
+        target.pending = null;
+        const opId = operationIdFor(target, signature);
+        const result = await updateListing({ ...updateBase, operationId: opId });
+        target.writeRevision = result.writeRevision;
+        target.pending = null;
+      }
       return target.id;
     } catch (e) {
       console.error(e);

@@ -105,6 +105,10 @@ export function listingFieldEdits(initial: Record<string, unknown>, next: Record
   const visit = (before: unknown, after: unknown, path: string) => {
     if (JSON.stringify(before) === JSON.stringify(after)) return;
     if (after !== null && typeof after === "object" && !Array.isArray(after)) {
+      if (Object.keys(after).length === 0) {
+        edits[path] = after;
+        return;
+      }
       for (const [key, value] of Object.entries(after)) visit(record(before)[key], value, `${path}.${key}`);
     } else edits[path] = after;
   };

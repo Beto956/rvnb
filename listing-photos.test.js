@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { readFileSync } = require("node:fs");
 const ts = require("typescript");
 const vm = require("node:vm");
@@ -36,7 +37,7 @@ function load(file, dependencies = {}, globals = {}) {
   }).outputText;
   const exports = {};
   vm.runInNewContext(compiled, {
-    exports, require: name => {
+    exports, TextEncoder: require("node:util").TextEncoder, require: name => {
       if (!(name in dependencies)) throw new Error(`Unexpected dependency: ${name}`);
       return dependencies[name];
     }, URL, Uint8Array, DataView, crypto: globalThis.crypto, console, ...globals,
@@ -47,12 +48,32 @@ const helpers = load("src/lib/listing-photos.ts");
 const id = "12345678-1234-4234-8234-123456789abc";
 const path = `listingPhotos/owner/listing/${id}.webp`;
 const asset = { path, url: "https://example.test/photo.webp" };
+function fingerprint(data) {
+  const serialized = helpers.photoFingerprint(data);
+  return createHash("sha256").update(serialized).digest("hex");
+}
 function harness({ failUpload = false, failSave = false, failCleanup = false, existingUpload = false, original = {}, server = original, user = "owner" } = {}) {
   const uploads = [], deletes = [], updates = [], retained = [];
   const service = load("src/lib/listing-photo-storage.ts", {
     "./listing-photos": helpers,
-    "./firebase": { auth: { currentUser: { uid: user } }, db: {} },
-    "firebase/app": { getApp: () => ({ options: { storageBucket: "demo.test" } }) },
+    "./firebase": { auth: { currentUser: { uid: user } }, storage: {} },
+    "./listing-write-client": {
+      updateListingPhotos: async request => {
+        if (failSave) throw new Error("Save failed");
+        const nextFields = {
+          imageUrl: request.photos[0] ?? "",
+          photoURL: request.photos[0] ?? "",
+          photos: request.photos,
+          photoAssets: request.photoAssets,
+          photoPaths: request.photoAssets.map(item => item.path),
+        };
+        if (fingerprint(server) === fingerprint(nextFields)) return;
+        if (fingerprint(server) !== request.expectedPhotoFingerprint) {
+          throw new Error("Photos changed in another session");
+        }
+        updates.push(request);
+      },
+    },
     "firebase/storage": {
       getStorage: () => ({}), ref: (_, value) => value,
       getMetadata: async () => {
@@ -67,19 +88,9 @@ function harness({ failUpload = false, failSave = false, failCleanup = false, ex
       getDownloadURL: async target => `https://example.test/${target}`,
       deleteObject: async target => { deletes.push(target); if (failCleanup) throw new Error("Cleanup failed"); },
     },
-    "firebase/firestore": {
-      doc: (_, __, value) => value,
-      runTransaction: async (_, callback) => {
-        if (failSave) throw new Error("Save failed");
-        await callback({
-          get: async () => ({ exists: () => true, data: () => ({ hostId: "owner", ...server }) }),
-          update: (_, fields) => updates.push(fields),
-        });
-      },
-    },
   });
   return { service, uploads, deletes, updates, retained,
-    save: photos => service.saveListingPhotos("listing", "owner", photos, original, () => {}, (photoId, value) => retained.push({ photoId, value })) };
+    save: photos => service.saveListingPhotos("listing", "owner", id, photos, original, () => {}, (photoId, value) => retained.push({ photoId, value })) };
 }
 test("legacy sources deduplicate in reader priority; unsafe URLs excluded", () => {
   assert.equal(JSON.stringify(helpers.listingPhotos({ imageUrl: "https://example.test/a", photoURL: "https://example.test/b",
@@ -117,7 +128,8 @@ test("browser preparation bounds output and re-encodes rather than retaining ori
     toBlob:(callback,type)=>callback(new Blob(["prepared"],{type}))};
   let closed=false;
   const service=load("src/lib/listing-photo-storage.ts",{
-    "./listing-photos":helpers,"./firebase":{},"firebase/app":{},"firebase/firestore":{},"firebase/storage":{},
+    "./listing-photos":helpers,"./firebase":{},"./listing-write-client":{updateListingPhotos:async()=>{}},
+    "firebase/app":{},"firebase/storage":{},
   },{document:{createElement:()=>canvas},createImageBitmap:async()=>({width:4000,height:2000,close:()=>{closed=true;}})});
   const result=await service.preparePhoto({size:24,type:"image/png",slice:()=>({arrayBuffer:async()=>png.buffer})});
   assert.equal(canvas.width,2400);assert.equal(canvas.height,1200);
@@ -127,9 +139,9 @@ test("browser preparation bounds output and re-encodes rather than retaining ori
 test("cover selection and removal sync all readers, preserving external legacy URLs", async () => {
   const original = { imageUrl: "https://legacy.test/one", photoURL: "https://legacy.test/two", photos: [] };
   const h = harness({ original });
-  await h.save([{ id: "cover", url: "https://legacy.test/two" },{ id: "other", url: "https://legacy.test/one" }]);
-  assert.equal(h.updates[0].imageUrl,"https://legacy.test/two");
-  assert.equal(h.updates[0].photoURL,h.updates[0].imageUrl);
+  const result = await h.save([{ id: "cover", url: "https://legacy.test/two" },{ id: "other", url: "https://legacy.test/one" }]);
+  assert.equal(h.updates[0].photos[0],"https://legacy.test/two");
+  assert.equal(result.fields.photoURL,result.fields.imageUrl);
   assert.equal(helpers.listingPhotos(h.updates[0]).length,2);
   assert.equal(h.deletes.length,0);
 });
@@ -204,7 +216,7 @@ test("editor cover/removal event handlers persist ordered legacy URLs and surviv
   const saves = [];let save;
   const h = componentHarness("src/app/components/ListingPhotoEditor.tsx",{
     "@/lib/listing-photos":helpers,
-    "@/lib/listing-photo-storage":{saveListingPhotos:async (_,__,photos)=> {
+    "@/lib/listing-photo-storage":{saveListingPhotos:async (_,__,___,photos)=> {
       const urls=photos.map(photo=>photo.url);saves.push(urls);
       return {fields:{photos:urls,imageUrl:urls[0]||"",photoURL:urls[0]||""},cleanupFailed:0};
     }},

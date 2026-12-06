@@ -21,6 +21,11 @@ export default function ListingPhotoEditor({ initial, uid, listingId = "", busy,
   const [failed, setFailed] = useState(false);
   const previews = useRef<string[]>([]);
   const preparingRef = useRef(false);
+  const operationId = useRef<string | null>(null);
+  const markChanged = () => {
+    operationId.current = crypto.randomUUID();
+    setChanged(true);
+  };
   useEffect(() => () => previews.current.forEach(url => URL.revokeObjectURL(url)), []);
   useEffect(() => {
     if (!changed) return;
@@ -49,7 +54,7 @@ export default function ListingPhotoEditor({ initial, uid, listingId = "", busy,
           added.push(photo);
         } catch (error) { errors.push(`${file.name}: ${error instanceof Error ? error.message : "Could not prepare photo."}`); }
       }
-      if (added.length) { setPhotos(current => [...current, ...added]); setChanged(true); }
+      if (added.length) { setPhotos(current => [...current, ...added]); markChanged(); }
       setMessage(errors.join(" "));
       setFailed(errors.length > 0);
     } finally { preparingRef.current = false; setPreparing(false); onPreparing(false); }
@@ -63,11 +68,12 @@ export default function ListingPhotoEditor({ initial, uid, listingId = "", busy,
     setFailed(false);
     setMessage("Listing details saved. Saving photos...");
     try {
-      const result = await saveListingPhotos(id, uid, photos, original,
+      const result = await saveListingPhotos(id, uid, operationId.current ??= crypto.randomUUID(), photos, original,
         (photoId, percent) => setProgress(current => ({ ...current, [photoId]: percent })),
         (photoId, asset) => setPhotos(current => current.map(photo => photo.id === photoId ? { ...photo, asset, url: asset.url } : photo)));
       setOriginal(result.fields);
       setChanged(false);
+      operationId.current = null;
       setMessage(result.cleanupFailed
         ? "Listing and photos saved. Some removed files could not be cleaned up; they are no longer displayed. You can leave this page."
         : "Listing and photos saved.");
@@ -98,9 +104,9 @@ export default function ListingPhotoEditor({ initial, uid, listingId = "", busy,
         {progress[photo.id] !== undefined && <label>Upload {progress[photo.id]}%<progress max={100} value={progress[photo.id]} /></label>}
         <div className={styles.actions}>
           <button type="button" disabled={busy || preparing || index === 0} aria-pressed={index === 0}
-            onClick={() => { setPhotos(current => [photo, ...current.filter(item => item.id !== photo.id)]); setChanged(true); }}>Use as cover</button>
+            onClick={() => { setPhotos(current => [photo, ...current.filter(item => item.id !== photo.id)]); markChanged(); }}>Use as cover</button>
           <button type="button" disabled={busy || preparing}
-            onClick={() => { setPhotos(current => current.filter(item => item.id !== photo.id)); setChanged(true); }}>Remove photo {index + 1}</button>
+            onClick={() => { setPhotos(current => current.filter(item => item.id !== photo.id)); markChanged(); }}>Remove photo {index + 1}</button>
         </div>
       </div>)}
     </div>

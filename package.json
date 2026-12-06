@@ -12,7 +12,7 @@
     "test:rules": "firebase emulators:exec --only firestore --project demo-rvnb-rules-test \"node --test firestore.rules.test.js\"",
     "test:emulator": "firebase emulators:exec --only firestore --project demo-rvnb-rules-test \"node --test --test-concurrency=1 host-growth.test.js listing-ratings.test.js unique-stays.test.js\"",
     "test:rules:storage": "firebase emulators:exec --only firestore,storage --project demo-rvnb-listing-photos \"node --test storage.rules.test.js\"",
-    "test:functions": "firebase emulators:exec --only auth,firestore,functions --project demo-rvnb-functions-test \"node --test functions/functions-emulator.test.js\"",
+    "test:functions": "firebase emulators:exec --only auth,firestore,storage,functions --project demo-rvnb-functions-test \"node --test functions/functions-emulator.test.js\"",
     "emulators:demo": "firebase emulators:start --only auth,firestore,storage --project demo-rvnb-local",
     "demo:emulators": "firebase emulators:start --only auth,firestore,storage,functions --project demo-rvnb-local",
     "demo:seed": "node functions/demo-data.js seed",

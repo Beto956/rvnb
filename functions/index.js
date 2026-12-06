@@ -6,6 +6,7 @@ const requestSpot = require("./request-spot");
 const notifications = require("./notifications");
 const messaging = require("./messaging");
 const prospectiveHostInquiries = require("./prospective-host-inquiries");
+const listings = require("./listings");
 
 if (admin.apps.length === 0) admin.initializeApp();
 const db = admin.firestore();
@@ -25,6 +26,9 @@ function callable(operation) {
         throw new HttpsError(error.code, error.message);
       }
       if (error instanceof prospectiveHostInquiries.ProspectiveHostInquiryError) {
+        throw new HttpsError(error.code, error.message);
+      }
+      if (error instanceof listings.ListingError) {
         throw new HttpsError(error.code, error.message);
       }
       console.error("[RVNB] Callable failed", error);
@@ -132,4 +136,16 @@ exports.resolveMessageReport = onCall(callable((request) =>
 
 exports.createProspectiveHostInquiry = onCall(callable((request) =>
   prospectiveHostInquiries.createProspectiveHostInquiry(db, request.auth, request.data)
+));
+
+exports.createListing = onCall(callable((request) =>
+  listings.createListing(db, request.auth, request.data)
+));
+
+exports.updateListing = onCall(callable((request) =>
+  listings.updateListing(db, request.auth, request.data)
+));
+
+exports.updateListingPhotos = onCall(callable((request) =>
+  listings.updateListingPhotos(db, admin.storage(), request.auth, request.data)
 ));

@@ -1,7 +1,7 @@
 import { ref, uploadBytesResumable, getDownloadURL, deleteObject, getMetadata } from "firebase/storage";
-import { doc, runTransaction } from "firebase/firestore";
-import { auth, db, storage } from "./firebase";
+import { auth, storage } from "./firebase";
 import { MAX_PHOTO_BYTES, MAX_LISTING_PHOTOS, photoAssets, photoFingerprint, validatePhotoHeader, type PhotoAsset, type PhotoFields } from "./listing-photos";
+import { updateListingPhotos } from "./listing-write-client";
 
 export type EditablePhoto = { id: string; url: string; file?: Blob; asset?: PhotoAsset };
 
@@ -28,7 +28,7 @@ export async function preparePhoto(file: File): Promise<EditablePhoto> {
 }
 
 export async function saveListingPhotos(
-  listingId: string, uid: string, photos: EditablePhoto[], original: PhotoFields,
+  listingId: string, uid: string, operationId: string, photos: EditablePhoto[], original: PhotoFields,
   progress: (id: string, percent: number) => void,
   uploaded: (id: string, asset: PhotoAsset) => void,
 ): Promise<{ fields: PhotoFields; cleanupFailed: number }> {
@@ -63,15 +63,17 @@ export async function saveListingPhotos(
   const urls = completed.map(photo => photo.asset?.url ?? photo.url);
   const assets = completed.flatMap(photo => photo.asset ? [photo.asset] : []);
   const fields = { photos: urls, imageUrl: urls[0] ?? "", photoURL: urls[0] ?? "", photoAssets: assets, photoPaths: assets.map(asset => asset.path) };
-  await runTransaction(db, async transaction => {
-    const target = doc(db, "listings", listingId);
-    const snap = await transaction.get(target);
-    if (!snap.exists() || snap.data().hostId !== uid) throw new Error("You no longer own this listing.");
-    if (photoFingerprint(snap.data()) === photoFingerprint(fields)) return;
-    if (photoFingerprint(snap.data()) !== photoFingerprint(original)) {
-      throw new Error("Photos changed in another session. Reload before saving; your uploads have not replaced them.");
-    }
-    transaction.update(target, fields);
+  const expectedPhotoFingerprint = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(photoFingerprint(original)),
+  ).then(buffer => Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, "0")).join(""));
+  await updateListingPhotos({
+    schemaVersion: 1,
+    operationId,
+    listingId,
+    expectedPhotoFingerprint,
+    photos: urls,
+    photoAssets: assets,
   });
   const removed = photoAssets(original, uid, listingId).filter(asset => !assets.some(keep => keep.path === asset.path));
   let cleanupFailed = 0;

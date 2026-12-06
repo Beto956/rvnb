@@ -115,6 +115,10 @@ test("nested edits preserve untouched/unknown legacy fields instead of replacing
   const next={...initial,title:"Edited",accommodation:{...initial.accommodation,beds:{...initial.accommodation.beds,queen:2}},stayAmenities:{...initial.stayAmenities,bathroom:"private"}};
   assert.deepEqual(plain(types.listingFieldEdits(initial,next)),{title:"Edited","accommodation.beds.queen":2,"stayAmenities.bathroom":"private"});
   assert.deepEqual(plain(types.listingFieldEdits(initial,initial)),{});
+  assert.deepEqual(
+    plain(types.listingFieldEdits({listingType:"rv_space"},{listingType:"cabin",stayAmenities:{}})),
+    {listingType:"cabin",stayAmenities:{}}
+  );
 });
 
 function nodes(tree,predicate) {
@@ -312,6 +316,13 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
     });
     return batch.commit();
   };
+  const seedTyped=async(id,data)=>env.withSecurityRulesDisabled(async context=>{
+    const db=context.firestore();
+    await fs.setDoc(ref(db,id),data);
+    await fs.setDoc(fs.doc(db,"listingPrivate",id),{
+      hostId:data.hostId,accessInstructions:"",updatedAt:fs.serverTimestamp(),
+    });
+  });
   const inquiry=(type,overrides={})=>({
     listingId:type,hostId:"host",guestId:"guest",listingType:type,
     bookingType:types.inquiryBookingType(type),guestCount:4,checkIn:"2099-01-01",checkOut:"2099-01-03",
@@ -320,16 +331,22 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
   const send=(db,type,overrides={})=>fs.setDoc(fs.doc(fs.collection(db,"bookings")),inquiry(type,overrides));
   try {
     await env.clearFirestore();
-    await t.test("owner creates/edits each type, public query works, others cannot mutate",async()=>{
+    await t.test("direct listing writes are denied while public type queries remain available",async()=>{
       for(const type of Object.keys(types.LISTING_TYPES)) {
-        await assertSucceeds(createTyped(host,type,typedListing(type)));
-        await assertSucceeds(fs.updateDoc(ref(host,type),{title:"Updated local fixture"}));
+        const data=typedListing(type);
+        await assertFails(createTyped(host,type,data));
+        await seedTyped(type,data);
+        await assertFails(fs.updateDoc(ref(host,type),{title:"Updated local fixture"}));
         await assertFails(fs.updateDoc(ref(other,type),{title:"stolen"}));
         await assertFails(fs.updateDoc(ref(anon,type),{title:"anonymous"}));
         await assertFails(fs.updateDoc(ref(host,type),{hostId:"other"}));
       }
       await assertFails(createTyped(anon,"anon",typedListing("cabin")));
       await assertFails(createTyped(other,"spoof",typedListing("cabin")));
+      await env.withSecurityRulesDisabled(async context=>{
+        assert.equal((await fs.getDoc(ref(context.firestore(),"anon"))).exists(),false);
+        assert.equal((await fs.getDoc(fs.doc(context.firestore(),"listingPrivate","anon"))).exists(),false);
+      });
       const found=await assertSucceeds(fs.getDocs(fs.query(
         fs.collection(anon,"listings"),
         fs.where("publicPrivacyVersion","==",1),
@@ -337,32 +354,31 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
       )));
       assert.equal(found.size,3);
     });
-    await t.test("types, capacities, sleeping data, amenities and prices reject malformed writes",async()=>{
+    await t.test("direct client creation is denied for valid and malformed listing payloads",async()=>{
       const bad=[{listingType:"yacht"},{accommodation:accommodation({maxGuests:0})},{accommodation:accommodation({maxGuests:31})},
         {accommodation:accommodation({maxGuests:"4"})},{accommodation:accommodation({beds:{queen:1}})},
         {accommodation:accommodation({bathrooms:.3})},{accommodation:accommodation({bedrooms:-1})},
         {accommodation:accommodation({checkInFrom:"25:00"})},{stayAmenities:{wifi:true}},{stayAmenities:{verified:true}},
         {price:-1},{price:Infinity},{price:"90"},{pricingType:"Yearly"}];
       for(const [i,patch] of bad.entries())await assertFails(createTyped(host,`bad-${i}`,typedListing("cabin",patch)));
-      await assertSucceeds(createTyped(host,"boundary",typedListing("cabin",{accommodation:accommodation({maxGuests:30,bathrooms:.5})})));
+      await assertFails(createTyped(host,"boundary",typedListing("cabin",{accommodation:accommodation({maxGuests:30,bathrooms:.5})})));
       await assertFails(createTyped(host,"bad-rv",typedListing("host_rv",{accommodation:accommodation({rvLengthFt:null})})));
     });
-    await t.test("type switching retains dormant fields, photos, prices and unknown legacy data",async()=>{
-      await assertSucceeds(createTyped(host,"switch",typedListing("cabin")));
-      await assertSucceeds(fs.updateDoc(ref(host,"switch"),{
-        maxLengthFt:35,imageUrl:"https://example.test/photo.webp",
-      }));
+    await t.test("direct edits cannot switch types or overwrite compatible and legacy records",async()=>{
+      await seedTyped("switch",typedListing("cabin"));
       await env.withSecurityRulesDisabled(async context=>{
-        await fs.updateDoc(ref(context.firestore(),"switch"),{oldCustom:"untouched"});
+        await fs.updateDoc(ref(context.firestore(),"switch"),{
+        maxLengthFt:35,imageUrl:"https://example.test/photo.webp",
+        oldCustom:"untouched",
+        });
       });
-      await assertSucceeds(fs.updateDoc(ref(host,"switch"),{listingType:"rv_space"}));
+      await assertFails(fs.updateDoc(ref(host,"switch"),{title:"changed"}));
+      await assertFails(fs.updateDoc(ref(host,"switch"),{listingType:"rv_space"}));
+      await assertFails(fs.updateDoc(ref(host,"switch"),{listingType:"host_rv"}));
       let saved=(await fs.getDoc(ref(host,"switch"))).data();
-      assert.equal(saved.maxLengthFt,35);assert.equal(saved.price,90);assert.equal(saved.oldCustom,"untouched");
-      await assertSucceeds(fs.updateDoc(ref(host,"switch"),{listingType:"host_rv"}));
-      await assertSucceeds(fs.updateDoc(ref(host,"switch"),{listingType:"rv_space"}));
-      saved=(await fs.getDoc(ref(host,"switch"))).data();
-      assert.equal(saved.accommodation.maxGuests,4);assert.equal(saved.stayAmenities.wifi,"shared");
+      assert.equal(saved.listingType,"cabin");assert.equal(saved.price,90);
       assert.equal(saved.imageUrl,"https://example.test/photo.webp");
+      assert.equal(saved.oldCustom,"untouched");
       await assertFails(fs.updateDoc(ref(host,"switch"),{listingType:fs.deleteField()}));
       await env.withSecurityRulesDisabled(async context=>{
         await fs.setDoc(ref(context.firestore(),"legacy"),{
@@ -371,14 +387,19 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
       });
       await assertFails(fs.updateDoc(ref(host,"legacy"),{title:"Legacy title updated"}));
       await env.withSecurityRulesDisabled(async context=>{
+        assert.equal((await fs.getDoc(ref(context.firestore(),"legacy"))).data().oldCustom,"preserved");
+      });
+      await env.withSecurityRulesDisabled(async context=>{
         await fs.setDoc(ref(context.firestore(),"legacy"),{
           hostId:"host",title:"Sanitized legacy space",city:"Austin",state:"TX",
           description:"Sanitized public description.",price:90,pricingType:"Night",
           publicPrivacyVersion:1,
         });
       });
-      await assertSucceeds(fs.updateDoc(ref(host,"legacy"),{title:"Legacy title updated"}));
-      assert.equal((await fs.getDoc(ref(host,"legacy"))).data().publicPrivacyVersion,1);
+      await assertFails(fs.updateDoc(ref(host,"legacy"),{title:"Legacy title updated"}));
+      await env.withSecurityRulesDisabled(async context=>{
+        assert.equal((await fs.getDoc(ref(context.firestore(),"legacy"))).data().title,"Sanitized legacy space");
+      });
     });
     await t.test("booking inquiries are callable-only for every listing period and type",async()=>{
       await assertFails(send(guest,"cabin"));
@@ -386,7 +407,10 @@ test("demo emulator: canonical listing and inquiry contracts preserve legacy com
       await assertFails(send(host,"cabin",{guestId:"host"}));
       await assertFails(send(guest,"rv_space"));
       for(const period of ["Weekly","Monthly"]) {
-        await assertSucceeds(fs.updateDoc(ref(host,"cabin"),{pricingType:period}));
+        await env.withSecurityRulesDisabled(async context=>{
+          await fs.updateDoc(ref(context.firestore(),"cabin"),{pricingType:period});
+        });
+        await assertFails(fs.updateDoc(ref(host,"cabin"),{pricingType:period}));
         await assertFails(send(guest,"cabin",{estimatedTotal:null,estimateStatus:"host_confirmation_required"}));
         await assertFails(send(guest,"cabin",{estimatedTotal:180,estimateStatus:"fixed_estimate"}));
       }

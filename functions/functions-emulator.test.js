@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const assert = require("node:assert/strict");
 const { createHash, randomUUID } = require("node:crypto");
-const { readFileSync } = require("node:fs");
+const { existsSync, readFileSync } = require("node:fs");
+const path = require("node:path");
 const test = require("node:test");
 const ts = require("typescript");
 const vm = require("node:vm");
@@ -20,6 +21,7 @@ const {
   signOut,
 } = require("firebase/auth");
 const { doc, getDoc, setDoc, Timestamp } = require("firebase/firestore");
+const { connectStorageEmulator, getDownloadURL, getStorage, ref, uploadBytes, deleteObject } = require("firebase/storage");
 const { connectFunctionsEmulator, getFunctions, httpsCallable } = require("firebase/functions");
 const inventoryCore = require("./inventory");
 const { notificationIdFor } = require("./notifications");
@@ -34,6 +36,303 @@ const requestDraftHelpers = (() => {
   return loaded;
 })();
 
+const md02AppModules = (() => {
+  const stub = new Proxy(function () {}, {
+    get: (target, key) => (key === "__esModule" ? true : key === Symbol.toPrimitive ? () => "" : stub),
+    apply: () => stub,
+    construct: () => stub,
+  });
+  const cache = new Map();
+  function load(relativePath, extraExports = "") {
+    const file = path.resolve(relativePath);
+    const cacheKey = `${file}:${extraExports}`;
+    if (cache.has(cacheKey)) return cache.get(cacheKey).exports;
+    const loadedModule = { exports: {} };
+    cache.set(cacheKey, loadedModule);
+    const source = readFileSync(file, "utf8");
+    const compiled = ts.transpileModule(source, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2020,
+        jsx: ts.JsxEmit.React,
+        esModuleInterop: true,
+      },
+    }).outputText + extraExports;
+    const localRequire = (specifier) => {
+      let candidate;
+      if (specifier.startsWith("@/")) {
+        candidate = path.resolve("src", specifier.slice(2));
+      } else if (specifier.startsWith("./") || specifier.startsWith("../")) {
+        candidate = path.resolve(path.dirname(file), specifier);
+      }
+      if (candidate && !specifier.endsWith(".module.css")) {
+        for (const extension of [".ts", ".tsx", ".js", path.join("index.ts")]) {
+          const target = candidate + extension;
+          if (!existsSync(target)) continue;
+          if (extension === ".js") return require(target);
+          if (/[/\\]components[/\\](?!HostListingForm)/.test(target)
+            || /[/\\]lib[/\\](firebase|auth-context)\.tsx?$/.test(target)) return stub;
+          return load(target);
+        }
+      }
+      return stub;
+    };
+    vm.runInNewContext(compiled, {
+      exports: loadedModule.exports,
+      module: loadedModule,
+      require: localRequire,
+      console,
+      process: { env: {} },
+      setTimeout,
+      Intl,
+      Date,
+      Math,
+      JSON,
+      Number,
+      String,
+      Object,
+      Array,
+      Set,
+      Map,
+      RegExp,
+      Error,
+      Promise,
+      Symbol,
+      Boolean,
+    }, { filename: file });
+    return loadedModule.exports;
+  }
+  return {
+    form: load("src/app/components/HostListingForm.tsx"),
+    types: load("src/lib/listing-types.ts"),
+    amenities: load("src/lib/stay-amenities.ts"),
+    rvCompatibility: load("src/lib/rv-compatibility.ts"),
+    location: load("src/lib/listing-location-fields.ts"),
+    edit: load(
+      "src/app/host/listings/[id]/edit/page.tsx",
+      "\nexports.__listingToFormValues = listingToFormValues;"
+    ),
+  };
+})();
+
+function md02Values(type, size, location) {
+  const { form, types, amenities, rvCompatibility } = md02AppModules;
+  const accommodationType = types.isAccommodation(type);
+  const base = {
+    ...form.DEFAULT_LISTING_FORM_VALUES,
+    listingType: type,
+    city: "Austin",
+    stateCode: "TX",
+  };
+  let values;
+  if (size === "minimum") {
+    values = {
+      ...base,
+      title: "M",
+      description: accommodationType ? "x" : "",
+      ...(accommodationType ? {
+        accommodation: {
+          ...types.EMPTY_ACCOMMODATION,
+          maxGuests: 1,
+          bedrooms: 0,
+          sleepingAreas: 1,
+          beds: { ...types.EMPTY_ACCOMMODATION.beds, single: 1 },
+          rvType: type === "host_rv" ? "Motorhome" : "",
+          rvLengthFt: type === "host_rv" ? 1 : null,
+        },
+        stayAmenities: {},
+      } : {}),
+    };
+  } else {
+    values = {
+      ...base,
+      title: "T".repeat(200),
+      city: "C".repeat(120),
+      description: "D".repeat(800),
+      nearbyAttractions: "N".repeat(1000),
+      price: 1000000,
+      pricingType: "Monthly",
+      pricing: {
+        electricityMode: "capped",
+        includedElectricityKwh: 10000,
+        electricityRatePerKwh: 999999.99,
+        refundableDeposit: 1000000,
+        cleaningFee: 1000000,
+        mandatoryFee: 1000000,
+        mandatoryFeeLabel: "L".repeat(80),
+        petFee: 1000000,
+        additionalVehicleFee: 1000000,
+      },
+      rvCompatibility: {
+        ...rvCompatibility.EMPTY_RV_COMPATIBILITY,
+        rvTypesAllowed: [...rvCompatibility.RV_TYPES],
+        maxHeightFt: 30,
+        maxWidthFt: 15,
+        entranceClearanceFt: 30,
+        roadSurface: "mixed",
+        siteAccess: "both",
+        stepFreeEntrance: "available",
+        additionalParkingSpaces: 50,
+        turningLimitations: "t".repeat(500),
+        restrictions: "r".repeat(500),
+      },
+      privateAccessInstructions: "p".repeat(2000),
+      maxLengthFt: 100,
+      hookups: "Full",
+      power30: true,
+      power50: true,
+      water: true,
+      sewer: true,
+      dump: true,
+      laundry: true,
+      washFold: true,
+      wifi: true,
+      petsAllowed: true,
+      firePit: true,
+      picnicTable: true,
+      pullThrough: true,
+      trashPickup: true,
+      securityCameras: true,
+      gym: true,
+      bathrooms: true,
+      showers: true,
+      ...(accommodationType ? {
+        accommodation: {
+          ...types.EMPTY_ACCOMMODATION,
+          maxGuests: 30,
+          bedrooms: 20,
+          sleepingAreas: 20,
+          beds: Object.fromEntries(types.BED_TYPES.map((bed) => [bed, 30])),
+          bathrooms: 20,
+          checkInFrom: "00:00",
+          checkInTo: "23:59",
+          checkOutBy: "23:59",
+          houseRules: "h".repeat(2000),
+          rvType: type === "host_rv" ? "R".repeat(80) : "",
+          rvLengthFt: type === "host_rv" ? 100 : null,
+          utilityNotes: "u".repeat(1000),
+          accessNotes: "a".repeat(500),
+        },
+        stayAmenities: Object.fromEntries(
+          amenities.relevantAmenities(type).map(([key]) => [key, "available"])
+        ),
+      } : {}),
+    };
+  }
+  if (location === "manual") {
+    Object.assign(values, { manualLocationEnabled: true, manualLat: 29.42412, manualLng: -98.49363 });
+  }
+  return values;
+}
+
+async function md02Build(hostId, type, size, location) {
+  const values = md02Values(type, size, location);
+  assert.equal(md02AppModules.form.validateListingForm(values), null);
+  const geocode = async () => location === "geocoded"
+    ? {
+      ok: true,
+      lat: 30.267153,
+      lng: -97.743057,
+      formattedAddress: "A".repeat(512),
+      placeId: "P".repeat(256),
+    }
+    : { ok: false, status: "ZERO_RESULTS" };
+  const { location: exact } = await md02AppModules.location.resolveLocationFields(
+    values,
+    values.city.trim(),
+    values.stateCode.trim().toUpperCase(),
+    geocode
+  );
+  const listing = {
+    hostId,
+    ...JSON.parse(JSON.stringify(md02AppModules.form.buildListingFields(values))),
+    createdAt: new Date(),
+  };
+  if (exact) {
+    Object.assign(listing, md02AppModules.location.buildPublicLocationFields(exact));
+  }
+  const privateData = {
+    hostId,
+    accessInstructions: values.privateAccessInstructions.trim(),
+    ...(exact ? md02AppModules.location.buildPrivateLocationFields(exact) : {}),
+    updatedAt: new Date(),
+  };
+  return { values, listing, privateData };
+}
+
+function md02CallableCreateRequest(listingId, built) {
+  const publicFields = { ...built.listing };
+  for (const key of [
+    "hostId", "createdAt", "publicPrivacyVersion", "lat", "lng", "locationPrecision",
+    "geocodeAddress", "formattedAddress", "placeId",
+  ]) delete publicFields[key];
+  return {
+    schemaVersion: 1,
+    operationId: randomUUID(),
+    listingId,
+    publicFields,
+    privateFields: {
+      accessInstructions: built.privateData.accessInstructions,
+      exactLocation: built.privateData.exactLat === undefined ? null : {
+        lat: built.privateData.exactLat,
+        lng: built.privateData.exactLng,
+        geocodeAddress: built.privateData.geocodeAddress,
+        placeId: built.privateData.placeId,
+      },
+    },
+  };
+}
+
+function md02PatchFromListing(listing) {
+  const patch = { ...listing };
+  for (const key of [
+    "hostId", "createdAt", "publicPrivacyVersion", "lat", "lng", "locationPrecision",
+    "geocodeAddress", "formattedAddress", "placeId",
+  ]) delete patch[key];
+  return patch;
+}
+
+function md02EditPatch(initial, next) {
+  const initialFields = md02AppModules.form.buildListingFields(initial);
+  const nextFields = md02AppModules.form.buildListingFields(next);
+  const patch = md02AppModules.types.listingFieldEdits(initialFields, nextFields);
+  for (const field of [
+    "maxLengthFt", "hookups", "rvCompatibility", "power", "water", "sewer", "laundry",
+    "pullThrough", "trashPickup", "securityCameras", "gym", "accommodation", "stayAmenities",
+  ]) {
+    if (Object.hasOwn(initialFields, field) && !Object.hasOwn(nextFields, field)) patch[field] = null;
+  }
+  return Object.fromEntries(Object.entries(patch).filter(([field]) =>
+    !["hostId", "createdAt", "publicPrivacyVersion", "lat", "lng", "locationPrecision",
+      "geocodeAddress", "formattedAddress", "placeId"].includes(field)
+  ));
+}
+
+async function md02UpdateCallable(listingId, values, publicPatch) {
+  const { location: exactLocation } = await md02AppModules.location.resolveLocationFields(
+    values,
+    values.city.trim(),
+    values.stateCode.trim().toUpperCase(),
+    async () => ({ ok: false, status: "ZERO_RESULTS" })
+  );
+  return httpsCallable(functions, "updateListing")({
+    schemaVersion: 1,
+    operationId: randomUUID(),
+    listingId,
+    expectedRevision: (await read(`listingPrivate/${listingId}`)).writeRevision,
+    publicPatch,
+    privateFields: {
+      accessInstructions: values.privateAccessInstructions.trim(),
+      exactLocation: exactLocation ? {
+        lat: exactLocation.lat,
+        lng: exactLocation.lng,
+        geocodeAddress: exactLocation.geocodeAddress ?? exactLocation.formattedAddress ?? "",
+        placeId: exactLocation.placeId ?? "",
+      } : null,
+    },
+  });
+}
+
 const projectId = "demo-rvnb-functions-test";
 const password = randomUUID();
 const authEmulatorUrl = `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST || "127.0.0.1:9099"}`;
@@ -43,6 +342,7 @@ let app;
 let adminApp;
 let auth;
 let functions;
+let storage;
 let testEnv;
 let users;
 
@@ -98,6 +398,125 @@ async function read(path) {
     value = snapshot.exists() ? snapshot.data() : undefined;
   });
   return value;
+}
+
+function listingWritePayload(type = "rv_space", overrides = {}) {
+  const accommodation = {
+    maxGuests: 2,
+    bedrooms: 1,
+    sleepingAreas: 1,
+    beds: { single: 0, double: 1, queen: 0, king: 0, bunk: 0, sofa: 0 },
+    bathrooms: 1,
+    checkInFrom: "15:00",
+    checkInTo: "20:00",
+    checkOutBy: "11:00",
+    houseRules: "Quiet hours after 10 PM.",
+    rvType: type === "host_rv" ? "Travel trailer" : "",
+    rvLengthFt: type === "host_rv" ? 28 : null,
+    utilityNotes: "",
+    accessNotes: "",
+  };
+  const publicFields = {
+    title: `Synthetic ${type}`,
+    city: "Austin",
+    state: "TX",
+    price: 90,
+    pricingType: "Night",
+    pricing: {
+      electricityMode: "unconfirmed",
+      includedElectricityKwh: 0,
+      electricityRatePerKwh: 0,
+      refundableDeposit: 0,
+      cleaningFee: 0,
+      mandatoryFee: 0,
+      mandatoryFeeLabel: "",
+      petFee: 0,
+      additionalVehicleFee: 0,
+    },
+    description: "An emulator-only listing.",
+    nearbyAttractions: "",
+    listingType: type,
+  };
+  if (["host_rv", "mobile_home", "cabin"].includes(type)) {
+    publicFields.accommodation = accommodation;
+    publicFields.stayAmenities = {
+      wifi: "available",
+      ...(type === "host_rv" ? { connectedPower: "unknown" } : {}),
+    };
+    Object.assign(publicFields, {
+      wifi: true,
+      petsAllowed: false,
+      firePit: false,
+      picnicTable: false,
+      bathrooms: true,
+      showers: false,
+    });
+  } else {
+    Object.assign(publicFields, {
+      maxLengthFt: 45,
+      hookups: "Full",
+      rvCompatibility: {
+        rvTypesAllowed: ["Class A", "Travel trailer"],
+        maxHeightFt: 13,
+        maxWidthFt: 8,
+        entranceClearanceFt: 12,
+        roadSurface: "gravel",
+        siteAccess: "back_in",
+        stepFreeEntrance: "available",
+        additionalParkingSpaces: 2,
+        accessInstructions: "",
+        turningLimitations: "",
+        restrictions: "",
+      },
+      power: "50A",
+      water: "Yes",
+      sewer: "Yes",
+      laundry: "None",
+      wifi: true,
+      petsAllowed: true,
+      firePit: false,
+      picnicTable: true,
+      pullThrough: false,
+      trashPickup: false,
+      securityCameras: false,
+      gym: false,
+      bathrooms: false,
+      showers: false,
+    });
+  }
+  return {
+    schemaVersion: 1,
+    operationId: randomUUID(),
+    listingId: `trusted-${randomUUID()}`,
+    publicFields: { ...publicFields, ...overrides },
+    privateFields: {
+      accessInstructions: "Private arrival instructions.",
+      exactLocation: {
+        lat: 30.2672,
+        lng: -97.7431,
+        geocodeAddress: "Private emulator address.",
+        placeId: "synthetic-place-id",
+      },
+    },
+  };
+}
+
+function photoFingerprint(data) {
+  const stable = (value) => {
+    if (Array.isArray(value)) return value.map(stable);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])]));
+    }
+    return value;
+  };
+  const serialized = JSON.stringify(stable([
+    data.imageUrl ?? null,
+    data.photoURL ?? null,
+    data.photos ?? null,
+    data.photoAssets ?? null,
+    data.photoPaths ?? null,
+  ]));
+  return createHash("sha256").update(serialized).digest("hex");
 }
 
 function draftRequest(requesterId = users.traveler.uid) {
@@ -203,18 +622,20 @@ async function seedBooking(bookingId, listingId, guestId, resourceId, checkIn, c
 
 test.before(async () => {
   app = initializeApp(
-    { apiKey: "fake-api-key", authDomain: "localhost", projectId },
+    { apiKey: "fake-api-key", authDomain: "localhost", projectId, storageBucket: `${projectId}.appspot.com` },
     `functions-emulator-${randomUUID()}`
   );
   auth = getAuth(app);
   connectAuthEmulator(auth, authEmulatorUrl, { disableWarnings: true });
   functions = getFunctions(app, "us-central1");
   connectFunctionsEmulator(functions, functionsEmulatorAddress, Number(functionsEmulatorPort));
+  storage = getStorage(app);
+  connectStorageEmulator(storage, "127.0.0.1", 9199);
   testEnv = await initializeTestEnvironment({
     projectId,
     firestore: { rules: require("node:fs").readFileSync("firestore.rules", "utf8") },
   });
-  adminApp = admin.initializeApp({ projectId }, `functions-admin-${randomUUID()}`);
+  adminApp = admin.initializeApp({ projectId, storageBucket: `${projectId}.appspot.com` }, `functions-admin-${randomUUID()}`);
 
   const suffix = randomUUID();
   users = {
@@ -243,6 +664,909 @@ test.beforeEach(async () => {
   await seed(`users/${users.traveler.uid}`, { role: "guest" });
   await seed(`users/${users.other.uid}`, { role: "guest" });
   await seed(`users/${users.owner.uid}`, { role: "guest" });
+});
+
+test("trusted listing creation supports all five types and atomically protects exact location", async () => {
+  await signIn(users.host);
+  const create = httpsCallable(functions, "createListing");
+  for (const type of ["rv_space", "land_space", "host_rv", "mobile_home", "cabin"]) {
+    const request = listingWritePayload(type);
+    const result = await create(request);
+    assert.equal(result.data.listingId, request.listingId);
+    assert.equal(result.data.writeRevision, 1);
+    const publicListing = await read(`listings/${request.listingId}`);
+    const privateListing = await read(`listingPrivate/${request.listingId}`);
+    assert.equal(publicListing.hostId, users.host.uid);
+    assert.equal(publicListing.locationPrecision, "coarse");
+    assert.notEqual(publicListing.lat, request.privateFields.exactLocation.lat);
+    assert.notEqual(publicListing.lng, request.privateFields.exactLocation.lng);
+    assert.equal(publicListing.geocodeAddress, undefined);
+    assert.equal(publicListing.accessInstructions, undefined);
+    assert.equal(privateListing.hostId, users.host.uid);
+    assert.equal(privateListing.exactLat, request.privateFields.exactLocation.lat);
+    assert.equal(privateListing.exactLng, request.privateFields.exactLocation.lng);
+    assert.equal(privateListing.accessInstructions, request.privateFields.accessInstructions);
+    assert.equal(privateListing.writeRevision, 1);
+  }
+});
+
+test("MD-01: all 30 original form-built creates pass through the trusted callable", async () => {
+  await signIn(users.host);
+  const create = httpsCallable(functions, "createListing");
+  let count = 0;
+  for (const type of ["rv_space", "land_space", "cabin", "host_rv", "mobile_home"]) {
+    for (const size of ["minimum", "complete"]) {
+      for (const location of ["none", "geocoded", "manual"]) {
+        const listingId = `aud-new-${type}-${size}-${location}`;
+        const built = await md02Build(users.host.uid, type, size, location);
+        const result = await create(md02CallableCreateRequest(listingId, built));
+        assert.equal(result.data.writeRevision, 1, listingId);
+        const publicListing = await read(`listings/${listingId}`);
+        const privateListing = await read(`listingPrivate/${listingId}`);
+        assert.equal(publicListing.hostId, users.host.uid, listingId);
+        assert.equal(privateListing.hostId, users.host.uid, listingId);
+        if (location === "none") {
+          assert.equal(publicListing.lat, undefined, listingId);
+          assert.equal(privateListing.exactLat, undefined, listingId);
+        } else {
+          assert.equal(publicListing.locationPrecision, "coarse", listingId);
+          assert.notEqual(publicListing.lat, privateListing.exactLat, listingId);
+          assert.notEqual(publicListing.lng, privateListing.exactLng, listingId);
+          assert.equal(publicListing.geocodeAddress, undefined, listingId);
+          assert.equal(publicListing.placeId, undefined, listingId);
+        }
+        count += 1;
+        console.log(`[MD-01] ${listingId} | expected=ALLOWED | actual=ALLOWED`);
+      }
+    }
+  }
+  assert.equal(count, 30);
+});
+
+test("MD-02: all 33 original valid listing cases pass through v1 callables", async () => {
+  await signIn(users.host);
+  const create = httpsCallable(functions, "createListing");
+  const caseResults = [];
+  const update = async (label, listingId, values, patch) => {
+    const result = await md02UpdateCallable(listingId, values, patch);
+    assert.equal(result.data.writeRevision, 2, label);
+    caseResults.push({ id: label, expected: "ALLOWED", actual: "ALLOWED" });
+    console.log(`[MD-02] ${label} | expected=ALLOWED | actual=ALLOWED`);
+  };
+  const createBaseline = async (type, size, location) => {
+    const listingId = `md02-${randomUUID()}`;
+    const built = await md02Build(users.host.uid, type, size, location);
+    const request = md02CallableCreateRequest(listingId, built);
+    await create(request);
+    return {
+      listingId,
+      current: md02AppModules.edit.__listingToFormValues(
+        await read(`listings/${listingId}`),
+        await read(`listingPrivate/${listingId}`)
+      ),
+    };
+  };
+  let updrawCount = 0;
+  const updraw = async (label, type, kind) => {
+    const { listingId, current } = await createBaseline(type, "minimum", "manual");
+    if (kind === "switch") {
+      const cabin = md02Values("cabin", "minimum", "manual");
+      const next = {
+        ...current,
+        listingType: "cabin",
+        description: "Cabin",
+        accommodation: cabin.accommodation,
+        stayAmenities: { wifi: "available" },
+      };
+      await update(label, listingId, next, md02EditPatch(current, next));
+    } else {
+      const complete = await md02Build(users.host.uid, type, "complete", "manual");
+      let patch;
+      if (kind === "W1") {
+        patch = md02PatchFromListing(complete.listing);
+        delete patch.lat;
+        delete patch.lng;
+        delete patch.locationPrecision;
+      } else if (kind === "W2") {
+        patch = md02PatchFromListing(complete.listing);
+      } else {
+        const accommodationType = ["host_rv", "mobile_home", "cabin"].includes(type);
+        patch = accommodationType
+          ? {
+            accommodation: complete.listing.accommodation,
+            stayAmenities: complete.listing.stayAmenities,
+            pricing: complete.listing.pricing,
+          }
+          : {
+            rvCompatibility: complete.listing.rvCompatibility,
+            pricing: complete.listing.pricing,
+          };
+      }
+      const exactLabel = kind === "W6"
+        ? `UPDRAW ${type} ${["host_rv", "mobile_home", "cabin"].includes(type)
+          ? "W6-accommodation+stayAmenities+pricing"
+          : "W6-rvCompatibility+pricing"}`
+        : label;
+      await update(exactLabel, listingId, current, patch);
+    }
+    updrawCount += 1;
+  };
+  await updraw("UPDRAW rv_space->cabin switch (listingType, description, accommodation, stayAmenities)", "rv_space", "switch");
+  for (const type of ["cabin", "host_rv", "mobile_home"]) {
+    await updraw(`UPDRAW ${type} W1-all-fields-max (no location keys)`, type, "W1");
+    await updraw(`UPDRAW ${type} W2-all-fields-max + location keys`, type, "W2");
+    await updraw(`UPDRAW ${type} W6-type-specific+pricing`, type, "W6");
+  }
+
+  const completeValues = Object.fromEntries(
+    ["rv_space", "land_space", "cabin", "host_rv", "mobile_home"]
+      .map((type) => [type, md02Values(type, "complete", "manual")])
+  );
+  const typicalValues = {};
+  for (const type of ["rv_space", "land_space", "cabin", "host_rv", "mobile_home"]) {
+    const complete = completeValues[type];
+    const accommodationType = ["cabin", "host_rv", "mobile_home"].includes(type);
+    typicalValues[type] = {
+      ...complete,
+      title: "Updated title",
+      city: "Austin",
+      description: "Updated description",
+      nearbyAttractions: "Lake",
+      privateAccessInstructions: "Gate code at office",
+      pricing: {
+        ...complete.pricing,
+        electricityMode: "metered",
+        includedElectricityKwh: 0,
+        electricityRatePerKwh: 0.15,
+        refundableDeposit: 100,
+        cleaningFee: 25,
+        mandatoryFee: 10,
+        mandatoryFeeLabel: "Resort fee",
+        petFee: 10,
+        additionalVehicleFee: 5,
+      },
+      rvCompatibility: {
+        ...complete.rvCompatibility,
+        rvTypesAllowed: ["Class A", "Class C"],
+        turningLimitations: "Tight turn",
+        restrictions: "No generators",
+      },
+      ...(accommodationType ? {
+        accommodation: {
+          ...complete.accommodation,
+          maxGuests: 4,
+          bedrooms: 1,
+          sleepingAreas: 2,
+          beds: { single: 0, double: 0, queen: 1, king: 0, bunk: 0, sofa: 1 },
+          bathrooms: 1,
+          houseRules: "Quiet hours",
+          utilityNotes: "",
+          accessNotes: "",
+          rvType: type === "host_rv" ? "Class C" : "",
+          rvLengthFt: type === "host_rv" ? 28 : null,
+        },
+      } : {}),
+    };
+  }
+  const editVariants = {
+    E1: {
+      size: "minimum",
+      location: "manual",
+      mutate: (type, current) => ({
+        ...completeValues[type],
+        manualLat: current.manualLat,
+        manualLng: current.manualLng,
+      }),
+    },
+    E2: {
+      size: "minimum",
+      location: "none",
+      mutate: (type) => ({ ...completeValues[type] }),
+    },
+    E3: {
+      size: "minimum",
+      location: "none",
+      mutate: (type) => ({
+        ...completeValues[type],
+        manualLocationEnabled: false,
+        manualLat: null,
+        manualLng: null,
+      }),
+    },
+    E4: {
+      size: "minimum",
+      location: "manual",
+      mutate: (type, current) => ({
+        ...typicalValues[type],
+        manualLat: current.manualLat,
+        manualLng: current.manualLng,
+      }),
+    },
+    E5: {
+      size: "minimum",
+      location: "manual",
+      mutate: (type, current) => ({
+        ...current,
+        pricing: typicalValues[type].pricing,
+        ...( ["cabin", "host_rv", "mobile_home"].includes(type)
+          ? {
+            accommodation: typicalValues[type].accommodation,
+            stayAmenities: completeValues[type].stayAmenities,
+          }
+          : { rvCompatibility: typicalValues[type].rvCompatibility }),
+      }),
+    },
+  };
+  const editCases = [
+    ["rv_space", "E2"],
+    ["land_space", "E2"],
+    ...["cabin", "host_rv", "mobile_home"].flatMap((type) =>
+      ["E1", "E2", "E3", "E4", "E5"].map((variant) => [type, variant])
+    ),
+  ];
+  const editCaseNames = {
+    E1: "complete max values, pin unchanged (from minimum+pin)",
+    E2: "complete max values + add pin (from minimum, no location)",
+    E3: "complete max values, no location (from minimum, no location)",
+    E4: "typical values, same keys, pin unchanged (from minimum+pin)",
+    E5: "pricing + rvCompat/accommodation only (from minimum+pin)",
+  };
+  for (const [type, variant] of editCases) {
+    const testCase = editVariants[variant];
+    const { listingId, current } = await createBaseline(type, testCase.size, testCase.location);
+    const next = testCase.mutate(type, current);
+    assert.equal(md02AppModules.form.validateListingForm(next), null, `${type} ${variant} source payload`);
+    await update(
+      `EDITFORM ${type} | ${variant} ${editCaseNames[variant]}`,
+      listingId,
+      next,
+      md02EditPatch(current, next)
+    );
+  }
+
+  let retestCount = 0;
+  for (const type of ["rv_space", "land_space", "cabin", "host_rv", "mobile_home"]) {
+    const { listingId, current } = await createBaseline(type, "minimum", "none");
+    const next = {
+      ...completeValues[type],
+      manualLat: 29.42412 + 0.003,
+      manualLng: -98.49363 + 0.003,
+    };
+    assert.equal(md02AppModules.form.validateListingForm(next), null, `${type} worst-update source payload`);
+    await update(
+      `WORST-UPD-${type}`,
+      listingId,
+      next,
+      md02EditPatch(current, next)
+    );
+    retestCount += 1;
+  }
+  const { listingId, current } = await createBaseline("rv_space", "minimum", "none");
+  const goodAccommodation = {
+    ...md02AppModules.types.EMPTY_ACCOMMODATION,
+    maxGuests: 4,
+    sleepingAreas: 1,
+    beds: { ...md02AppModules.types.EMPTY_ACCOMMODATION.beds, queen: 1 },
+  };
+  const switched = {
+    ...current,
+    listingType: "cabin",
+    description: "Cabin now",
+    accommodation: goodAccommodation,
+    stayAmenities: { wifi: "available" },
+  };
+  assert.equal(md02AppModules.form.validateListingForm(switched), null, "SW-01 source payload");
+  await update("SW-01", listingId, switched, md02EditPatch(current, switched));
+  retestCount += 1;
+
+  assert.equal(updrawCount, 10);
+  assert.equal(editCases.length, 17);
+  assert.equal(retestCount, 6);
+  assert.equal(updrawCount + editCases.length + retestCount, 33);
+  assert.equal(caseResults.length, 33);
+  assert.equal(new Set(caseResults.map((item) => item.id)).size, 33);
+});
+
+test("trusted listing updates support all cross-type transitions without stale type fields", async () => {
+  await signIn(users.host);
+  const create = httpsCallable(functions, "createListing");
+  const types = ["rv_space", "land_space", "cabin", "host_rv", "mobile_home"];
+  for (const fromType of types) {
+    const listingId = `transition-${randomUUID()}`;
+    const base = await md02Build(users.host.uid, fromType, "minimum", "manual");
+    await create(md02CallableCreateRequest(listingId, base));
+    for (const toType of types) {
+      if (fromType === toType) continue;
+      const current = md02AppModules.edit.__listingToFormValues(
+        await read(`listings/${listingId}`),
+        await read(`listingPrivate/${listingId}`)
+      );
+      const next = md02Values(toType, "minimum", "manual");
+      assert.equal(md02AppModules.form.validateListingForm(next), null, `${fromType} to ${toType}`);
+      const result = await md02UpdateCallable(listingId, next, md02EditPatch(current, next));
+      assert.ok(result.data.writeRevision > 1, `${fromType} to ${toType}`);
+      const saved = await read(`listings/${listingId}`);
+      assert.equal(saved.listingType, toType, `${fromType} to ${toType}`);
+      if (["cabin", "host_rv", "mobile_home"].includes(toType)) {
+        for (const field of [
+          "maxLengthFt", "hookups", "rvCompatibility", "power", "water", "sewer", "laundry",
+          "pullThrough", "trashPickup", "securityCameras", "gym",
+        ]) assert.equal(saved[field], undefined, `${fromType} to ${toType}: ${field}`);
+      } else {
+        assert.equal(saved.accommodation, undefined, `${fromType} to ${toType}`);
+        assert.equal(saved.stayAmenities, undefined, `${fromType} to ${toType}`);
+      }
+    }
+  }
+});
+
+test("SEC-24: all 305 original denial probes fail closed with no partial writes", async () => {
+  const unverifiedCredential = await createUserWithEmailAndPassword(
+    auth,
+    `unverified-host-${randomUUID()}@example.test`,
+    password
+  );
+  const unverifiedHost = unverifiedCredential.user;
+  await seed(`users/${unverifiedHost.uid}`, { role: "host" });
+  await signIn(users.host);
+  const create = httpsCallable(functions, "createListing");
+  const update = httpsCallable(functions, "updateListing");
+  const createCases = [];
+  let denialCount = 0;
+  const addCreate = (id, publicPatch = {}, privatePatch = {}, actor = "host", expectedCode = "functions/invalid-argument") => {
+    createCases.push({ id, publicPatch, privatePatch, actor, expectedCode });
+  };
+  const chosenTypes = [
+    ["rv_space", "manual"],
+    ["cabin", "manual"],
+    ["land_space", "geocoded"],
+    ["host_rv", "manual"],
+    ["mobile_home", "geocoded"],
+  ];
+  const privacyKeys = ["contactEmail", "phone", "placeId", "exactLat", "geocodeAddress", "accessInstructions", "email", "address"];
+  const coordinateCases = [
+    ["lat91", {}, { lat: 91.004 }],
+    ["latm91", {}, { lat: -91.004 }],
+    ["lng181", {}, { lng: 181.004 }],
+    ["lngm181", {}, { lng: -181.004 }],
+    ["latNaN", {}, { lat: "NaN" }],
+    ["lngNaN", { lng: "NaN" }, null],
+    ["lngString", { lng: "0" }, null],
+    ["privLat95", {}, { lat: 95 }],
+    ["privLngString", {}, { lng: "0" }],
+    ["latInfinity", {}, { lat: "Infinity" }],
+  ];
+  const privateWith = (base, patch) => ({
+    ...base,
+    ...Object.fromEntries(Object.entries(patch).filter(([key]) =>
+      !["accessInstructions", "exactLocation"].includes(key)
+    )),
+    ...(patch.accessInstructions === undefined ? {} : { accessInstructions: patch.accessInstructions }),
+    ...(patch.exactLocation === null ? { exactLocation: null } : {}),
+    ...(patch.exactLocation ? { exactLocation: patch.exactLocation } : {}),
+  });
+  for (const [type, location] of chosenTypes) {
+    const built = await md02Build(users.host.uid, type, "complete", location);
+    const baseRequest = md02CallableCreateRequest("denial-placeholder", built);
+    const validTwin = `aud-new-${type}-complete-${location}`;
+    addCreate(`AUTH-unverified-${type}`, {}, {}, "unverified", "functions/failed-precondition");
+    addCreate(`AUTH-signedout-${type}`, {}, {}, "signedout", "functions/unauthenticated");
+    addCreate(`OWN-wrongowner-${type}`, { hostId: "aud-host" });
+    addCreate(`MAL-junk-${type}`, { adminOnlyFlag: true });
+    addCreate(`MAL-demo-${type}`, { isDemoRecord: true });
+    addCreate(`MAL-demopriv-${type}`, {}, { isDemoRecord: true });
+    addCreate(`PRIV-privhost-${type}`, {}, { hostId: users.other.uid });
+    addCreate(`PRIV-othercreates-${type}`, {}, {}, "other", "functions/permission-denied");
+    for (const key of privacyKeys) {
+      addCreate(
+        `PRIV-pubkey-${key}-${type}`,
+        { [key]: key === "exactLat" ? 29.42412 : "secret" }
+      );
+    }
+    addCreate(`SIZE-title-${type}`, { title: "T".repeat(201) });
+    addCreate(`SIZE-desc-${type}`, { description: "D".repeat(801) });
+    addCreate(`SIZE-city-${type}`, { city: "C".repeat(121) });
+    addCreate(`SIZE-feelabel-${type}`, {
+      pricing: { ...baseRequest.publicFields.pricing, mandatoryFeeLabel: "L".repeat(81) },
+    });
+    addCreate(`SIZE-privaccess-${type}`, {}, { accessInstructions: "p".repeat(2001) });
+    addCreate(`SIZE-geoaddr-${type}`, {}, {
+      exactLocation: { ...baseRequest.privateFields.exactLocation, geocodeAddress: "A".repeat(513) },
+    });
+    addCreate(`TYPE-price-${type}`, { price: "45" });
+    addCreate(`TYPE-pricecents-${type}`, { price: 1.234 });
+    addCreate(`TYPE-lat-${type}`, { lat: String(built.listing.lat) });
+    addCreate(`LOC-exactprec-${type}`, { lat: built.listing.lat, lng: built.listing.lng, locationPrecision: "exact" });
+    addCreate(`LOC-noprec-${type}`, { lat: built.listing.lat, lng: built.listing.lng });
+    addCreate(`LOC-latonly-${type}`, { lat: built.listing.lat });
+    addCreate(`LOC-exactcoords-${type}`, {
+      lat: baseRequest.privateFields.exactLocation.lat,
+      lng: baseRequest.privateFields.exactLocation.lng,
+    });
+    addCreate(`LOC-far-${type}`, {
+      lat: Math.round((baseRequest.privateFields.exactLocation.lat + 0.5) * 100) / 100,
+      lng: built.listing.lng,
+    });
+    addCreate(`LOC-noexact-${type}`, {
+      lat: built.listing.lat,
+      lng: built.listing.lng,
+    }, { exactLocation: null });
+    for (const [suffix, publicPatch, privateCoordinates] of coordinateCases) {
+      if (privateCoordinates) {
+        addCreate(`COORD-${suffix}-${type}`, {}, {
+          exactLocation: {
+            ...baseRequest.privateFields.exactLocation,
+            ...(Object.hasOwn(privateCoordinates, "lat") ? { lat: privateCoordinates.lat } : {}),
+            ...(Object.hasOwn(privateCoordinates, "lng") ? { lng: privateCoordinates.lng } : {}),
+          },
+        });
+      } else {
+        addCreate(`COORD-${suffix}-${type}`, publicPatch);
+      }
+    }
+    if (["rv_space", "land_space"].includes(type)) {
+      addCreate(`SIZE-restr-${type}`, {
+        rvCompatibility: { ...baseRequest.publicFields.rvCompatibility, restrictions: "r".repeat(501) },
+      });
+      addCreate(`TYPE-height-${type}`, {
+        rvCompatibility: { ...baseRequest.publicFields.rvCompatibility, maxHeightFt: "13" },
+      });
+      addCreate(`PRIV-compataccess-${type}`, {
+        rvCompatibility: { ...baseRequest.publicFields.rvCompatibility, accessInstructions: "gate 1234" },
+      });
+      addCreate(`MAL-compatjunk-${type}`, {
+        rvCompatibility: { ...baseRequest.publicFields.rvCompatibility, junk: 1 },
+      });
+      addCreate(`MAL-accomOnRv-${type}`, { accommodation: {} });
+    } else {
+      addCreate(`SIZE-house-${type}`, {
+        accommodation: { ...baseRequest.publicFields.accommodation, houseRules: "h".repeat(2001) },
+      });
+      addCreate(`TYPE-guests-${type}`, {
+        accommodation: { ...baseRequest.publicFields.accommodation, maxGuests: "3" },
+      });
+      addCreate(`VAL-guests0-${type}`, {
+        accommodation: { ...baseRequest.publicFields.accommodation, maxGuests: 0 },
+      });
+      addCreate(`VAL-nobeds-${type}`, {
+        accommodation: {
+          ...baseRequest.publicFields.accommodation,
+          beds: { single: 0, double: 0, queen: 0, king: 0, bunk: 0, sofa: 0 },
+        },
+      });
+      addCreate(`TYPE-amenity-${type}`, {
+        stayAmenities: { ...baseRequest.publicFields.stayAmenities, wifi: "yes" },
+      });
+      addCreate(`MAL-accomjunk-${type}`, {
+        accommodation: { ...baseRequest.publicFields.accommodation, junk: 1 },
+      });
+      addCreate(`VAL-nodesc-${type}`, { description: "" });
+      addCreate(`MAL-rvcompatOnAcc-${type}`, { rvCompatibility: md02AppModules.rvCompatibility.EMPTY_RV_COMPATIBILITY });
+      if (type === "host_rv") {
+        addCreate(`VAL-hostrvtype-${type}`, {
+          accommodation: { ...baseRequest.publicFields.accommodation, rvType: "" },
+        });
+      }
+    }
+
+    const listingId = validTwin;
+    await create(md02CallableCreateRequest(listingId, built));
+    const savedPrivate = await read(`listingPrivate/${listingId}`);
+    const updateCases = [
+      [`UPD-otherhost-${type}`, "other", { price: 10 }, {}, "functions/permission-denied"],
+      [`UPD-otherpriv-${type}`, "other", {}, { hostId: users.other.uid }, "functions/invalid-argument"],
+      [`UPD-unverified-${type}`, "unverified", { price: 10 }, {}, "functions/failed-precondition"],
+      [`UPD-tz-${type}`, "host", { propertyTimeZone: "America/Chicago" }, {}, "functions/invalid-argument"],
+      [`UPD-avail-${type}`, "host", { availability: { "2027-01-01": false }, blockedDates: ["2027-01-01"] }, {}, "functions/invalid-argument"],
+      [`UPD-junk-${type}`, "host", { adminOnlyFlag: true }, {}, "functions/invalid-argument"],
+      [`UPD-demo-${type}`, "host", { isDemoRecord: true }, {}, "functions/invalid-argument"],
+      [`UPD-hostid-${type}`, "host", { hostId: users.other.uid }, {}, "functions/invalid-argument"],
+      [`UPD-placeId-${type}`, "host", { placeId: "ChIJsecret" }, {}, "functions/invalid-argument"],
+      [`UPD-contact-${type}`, "host", { contactEmail: "a@b.c" }, {}, "functions/invalid-argument"],
+      [`UPD-title-${type}`, "host", { title: "T".repeat(201) }, {}, "functions/invalid-argument"],
+      [`UPD-privdemo-${type}`, "host", {}, { isDemoRecord: true }, "functions/invalid-argument"],
+    ];
+    if (["cabin", "host_rv", "mobile_home"].includes(type)) {
+      updateCases.push([
+        `UPD-accbad-${type}`,
+        "host",
+        { "accommodation.maxGuests": 31 },
+        {},
+        "functions/invalid-argument",
+      ]);
+    } else {
+      updateCases.push([
+        `UPD-compatbad-${type}`,
+        "host",
+        { "rvCompatibility.maxWidthFt": 16 },
+        {},
+        "functions/invalid-argument",
+      ]);
+    }
+    for (const [id, actor, publicPatch, privatePatch, expectedCode] of updateCases) {
+      const operationId = randomUUID();
+      const request = {
+        schemaVersion: 1,
+        operationId,
+        listingId,
+        expectedRevision: savedPrivate.writeRevision,
+        publicPatch,
+        privateFields: privateWith(md02CallableCreateRequest(listingId, built).privateFields, privatePatch),
+      };
+      await assertDenied(id, actor, expectedCode, async () => update(request), listingId, operationId);
+    }
+  }
+
+  async function assertDenied(id, actor, expectedCode, invoke, listingId, operationId) {
+    if (actor === "host") await signIn(users.host);
+    else if (actor === "other") await signIn(users.other);
+    else if (actor === "unverified") await signIn(unverifiedHost);
+    else if (actor === "signedout") await signOut(auth);
+    const beforePublic = await read(`listings/${listingId}`);
+    const beforePrivate = await read(`listingPrivate/${listingId}`);
+    let caught;
+    try {
+      await invoke();
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught, `${id} must be denied`);
+    assert.equal(caught.code, expectedCode, `${id} error class`);
+    assert.deepEqual(await read(`listings/${listingId}`), beforePublic, `${id} public atomicity`);
+    assert.deepEqual(await read(`listingPrivate/${listingId}`), beforePrivate, `${id} private atomicity`);
+    const uid = auth.currentUser?.uid;
+    if (uid) {
+      const receiptId = createHash("sha256").update(`${uid}\u0000${operationId}`).digest("hex");
+      assert.equal(await read(`listingWriteReceipts/${receiptId}`), undefined, `${id} receipt atomicity`);
+    }
+    denialCount += 1;
+    console.log(`[DENIAL] ${id} | expected=${expectedCode} | actual=${caught.code}`);
+  }
+
+  for (const [type, location] of chosenTypes) {
+    const built = await md02Build(users.host.uid, type, "complete", location);
+    const baseRequest = md02CallableCreateRequest("denial-placeholder", built);
+    for (const probe of createCases.filter((item) => item.id.endsWith(`-${type}`))) {
+      const listingId = `aud-neg-${randomUUID()}`;
+      const operationId = randomUUID();
+      const request = {
+        ...baseRequest,
+        operationId,
+        listingId,
+        publicFields: { ...baseRequest.publicFields, ...probe.publicPatch },
+        privateFields: privateWith(baseRequest.privateFields, probe.privatePatch),
+      };
+      await assertDenied(
+        probe.id,
+        probe.actor,
+        probe.expectedCode,
+        () => create(request),
+        listingId,
+        operationId
+      );
+    }
+  }
+  assert.equal(createCases.length, 240);
+  assert.equal(denialCount, 305);
+});
+
+test("create receipts are UID-bound, create-only, idempotent, and reject changed input", async () => {
+  await signIn(users.host);
+  const create = httpsCallable(functions, "createListing");
+  const request = listingWritePayload();
+  const first = await create(request);
+  const retry = await create(request);
+  assert.deepEqual(retry.data, first.data);
+  assert.equal((await read(`listingPrivate/${request.listingId}`)).writeRevision, 1);
+  await assert.rejects(
+    () => create({ ...request, publicFields: { ...request.publicFields, title: "Changed input" } }),
+    (error) => error.code === "functions/already-exists"
+  );
+  assert.equal((await read(`listings/${request.listingId}`)).title, request.publicFields.title);
+  await assert.rejects(
+    () => create({ ...request, operationId: randomUUID() }),
+    (error) => error.code === "functions/already-exists"
+  );
+
+  await signIn(users.other);
+  await assert.rejects(
+    () => create(request),
+    (error) => error.code === "functions/permission-denied"
+  );
+});
+
+test("listing updates reject stale revisions and preserve bookings and unrelated listing fields", async () => {
+  await signIn(users.host);
+  const create = httpsCallable(functions, "createListing");
+  const request = listingWritePayload();
+  await create(request);
+  await seed("bookings/trusted-listing-snapshot", {
+    listingId: request.listingId,
+    hostId: users.host.uid,
+    guestId: users.traveler.uid,
+    status: "approved",
+    quotedPrice: 90,
+    priceSnapshot: { amount: 90, period: "Night" },
+  });
+  await admin.firestore(adminApp).doc(`listings/${request.listingId}`).update({
+    availabilityMode: "confirmed_inventory",
+    propertyTimeZone: "America/Chicago",
+    inventoryConfirmedAt: new Date(),
+  });
+  const update = httpsCallable(functions, "updateListing");
+  const edit = {
+    schemaVersion: 1,
+    operationId: randomUUID(),
+    listingId: request.listingId,
+    expectedRevision: 1,
+    publicPatch: { price: 105 },
+    privateFields: request.privateFields,
+  };
+  const result = await update(edit);
+  assert.equal(result.data.writeRevision, 2);
+  assert.equal((await update(edit)).data.writeRevision, 2);
+  assert.equal((await read(`listings/${request.listingId}`)).price, 105);
+  assert.equal((await read(`listings/${request.listingId}`)).availabilityMode, "confirmed_inventory");
+  assert.equal((await read(`listings/${request.listingId}`)).propertyTimeZone, "America/Chicago");
+  assert.deepEqual(await read("bookings/trusted-listing-snapshot"), {
+    listingId: request.listingId,
+    hostId: users.host.uid,
+    guestId: users.traveler.uid,
+    status: "approved",
+    quotedPrice: 90,
+    priceSnapshot: { amount: 90, period: "Night" },
+  });
+  await assert.rejects(
+    () => update({ ...edit, operationId: randomUUID(), publicPatch: { price: 120 } }),
+    (error) => error.code === "functions/aborted"
+  );
+  await assert.rejects(
+    () => update({
+      ...edit,
+      operationId: randomUUID(),
+      expectedRevision: 2,
+      publicPatch: { price: 105, unknownField: true },
+    }),
+    (error) => error.code === "functions/invalid-argument"
+  );
+});
+
+test("concurrent listing edits allow one expected-revision winner", async () => {
+  await signIn(users.host);
+  const request = listingWritePayload();
+  await httpsCallable(functions, "createListing")(request);
+  const update = httpsCallable(functions, "updateListing");
+  const makeEdit = (price) => update({
+    schemaVersion: 1,
+    operationId: randomUUID(),
+    listingId: request.listingId,
+    expectedRevision: 1,
+    publicPatch: { price },
+    privateFields: request.privateFields,
+  });
+  const results = await Promise.allSettled([makeEdit(100), makeEdit(110)]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  const rejected = results.find((result) => result.status === "rejected");
+  assert.equal(rejected.reason.code, "functions/aborted");
+  assert.equal((await read(`listingPrivate/${request.listingId}`)).writeRevision, 2);
+});
+
+test("SEC-24 orphan records fail closed and only validated missing-private repair is allowed", async () => {
+  await signIn(users.host);
+  const create = httpsCallable(functions, "createListing");
+  const privateOrphan = listingWritePayload();
+  await seed(`listingPrivate/${privateOrphan.listingId}`, {
+    hostId: users.host.uid,
+    accessInstructions: "Preserve this orphan.",
+    updatedAt: Timestamp.now(),
+  });
+  await assert.rejects(
+    () => create(privateOrphan),
+    (error) => error.code === "functions/already-exists"
+  );
+  assert.equal((await read(`listingPrivate/${privateOrphan.listingId}`)).accessInstructions, "Preserve this orphan.");
+
+  const publicOrphan = listingWritePayload();
+  await seed(`listings/${publicOrphan.listingId}`, {
+    hostId: users.host.uid,
+    ...publicOrphan.publicFields,
+    publicPrivacyVersion: 1,
+    locationPrecision: "coarse",
+    lat: 30.27,
+    lng: -97.74,
+    createdAt: Timestamp.now(),
+  });
+  await assert.rejects(
+    () => create(publicOrphan),
+    (error) => error.code === "functions/already-exists"
+  );
+  assert.equal(await read(`listingPrivate/${publicOrphan.listingId}`), undefined);
+  const update = httpsCallable(functions, "updateListing");
+  const repaired = await update({
+    schemaVersion: 1,
+    operationId: randomUUID(),
+    listingId: publicOrphan.listingId,
+    expectedRevision: 0,
+    publicPatch: { title: "Validated repair" },
+    privateFields: publicOrphan.privateFields,
+  });
+  assert.equal(repaired.data.writeRevision, 1);
+  assert.equal((await read(`listingPrivate/${publicOrphan.listingId}`)).hostId, users.host.uid);
+
+  const mismatched = listingWritePayload();
+  await seed(`listings/${mismatched.listingId}`, {
+    hostId: users.host.uid,
+    ...mismatched.publicFields,
+    publicPrivacyVersion: 1,
+    createdAt: Timestamp.now(),
+  });
+  await seed(`listingPrivate/${mismatched.listingId}`, {
+    hostId: users.other.uid,
+    accessInstructions: "",
+    updatedAt: Timestamp.now(),
+  });
+  await assert.rejects(
+    () => update({
+      schemaVersion: 1,
+      operationId: randomUUID(),
+      listingId: mismatched.listingId,
+      expectedRevision: 0,
+      publicPatch: {},
+      privateFields: mismatched.privateFields,
+    }),
+    (error) => error.code === "functions/permission-denied"
+  );
+  assert.equal((await read(`listingPrivate/${mismatched.listingId}`)).hostId, users.other.uid);
+});
+
+test("trusted photo metadata removal is idempotent and direct listing metadata stays outside content revisions", async () => {
+  await signIn(users.host);
+  const request = listingWritePayload();
+  await httpsCallable(functions, "createListing")(request);
+  const expectedPhotoFingerprint = createHash("sha256").update("[null,null,null,null,null]").digest("hex");
+  const photos = {
+    schemaVersion: 1,
+    operationId: randomUUID(),
+    listingId: request.listingId,
+    expectedPhotoFingerprint,
+    photos: [],
+    photoAssets: [],
+  };
+  const save = httpsCallable(functions, "updateListingPhotos");
+  const result = await save(photos);
+  assert.equal(result.data.writeRevision, 1);
+  assert.equal((await save(photos)).data.writeRevision, 1);
+  assert.deepEqual((await read(`listings/${request.listingId}`)).photos, []);
+  assert.equal((await read(`listingPrivate/${request.listingId}`)).writeRevision, 1);
+});
+
+test("photo uploads, ordering, removals, and concurrent listing edits use the trusted photo callable", async () => {
+  await signIn(users.host);
+  const request = listingWritePayload();
+  await httpsCallable(functions, "createListing")(request);
+  const uploads = [];
+  for (let index = 0; index < 3; index += 1) {
+    const path = `listingPhotos/${users.host.uid}/${request.listingId}/${randomUUID()}.webp`;
+    const object = ref(storage, path);
+    await uploadBytes(object, new Uint8Array([0x52, 0x49, 0x46, 0x46, index]), { contentType: "image/webp" });
+    uploads.push({ path, url: await getDownloadURL(object) });
+  }
+  const savePhotos = httpsCallable(functions, "updateListingPhotos");
+  const current = await read(`listings/${request.listingId}`);
+  await savePhotos({
+    schemaVersion: 1,
+    operationId: randomUUID(),
+    listingId: request.listingId,
+    expectedPhotoFingerprint: photoFingerprint(current),
+    photos: [uploads[1].url, uploads[0].url],
+    photoAssets: [uploads[1], uploads[0]],
+  });
+  let saved = await read(`listings/${request.listingId}`);
+  assert.deepEqual(saved.photos, [uploads[1].url, uploads[0].url]);
+  assert.equal(saved.imageUrl, uploads[1].url);
+  assert.deepEqual(saved.photoPaths, [uploads[1].path, uploads[0].path]);
+
+  const third = uploads[2];
+  const concurrentPhotoSave = savePhotos({
+    schemaVersion: 1,
+    operationId: randomUUID(),
+    listingId: request.listingId,
+    expectedPhotoFingerprint: photoFingerprint(saved),
+    photos: [uploads[0].url, third.url],
+    photoAssets: [uploads[0], third],
+  });
+  const concurrentContentEdit = httpsCallable(functions, "updateListing")({
+    schemaVersion: 1,
+    operationId: randomUUID(),
+    listingId: request.listingId,
+    expectedRevision: 1,
+    publicPatch: { title: "Concurrent content edit" },
+    privateFields: request.privateFields,
+  });
+  await Promise.all([concurrentPhotoSave, concurrentContentEdit]);
+  saved = await read(`listings/${request.listingId}`);
+  assert.deepEqual(saved.photos, [uploads[0].url, third.url]);
+  assert.equal(saved.title, "Concurrent content edit");
+  assert.equal((await read(`listingPrivate/${request.listingId}`)).writeRevision, 2);
+
+  const afterRemove = await read(`listings/${request.listingId}`);
+  await savePhotos({
+    schemaVersion: 1,
+    operationId: randomUUID(),
+    listingId: request.listingId,
+    expectedPhotoFingerprint: photoFingerprint(afterRemove),
+    photos: [third.url],
+    photoAssets: [third],
+  });
+  await deleteObject(ref(storage, uploads[0].path));
+  saved = await read(`listings/${request.listingId}`);
+  assert.deepEqual(saved.photos, [third.url]);
+  assert.deepEqual(saved.photoPaths, [third.path]);
+});
+
+test("photo callable rejects forged URLs, foreign paths, bad ordering, excess photos, and stale fingerprints atomically", async () => {
+  await signIn(users.host);
+  const request = listingWritePayload();
+  await httpsCallable(functions, "createListing")(request);
+  const initial = await read(`listings/${request.listingId}`);
+  const uploads = [];
+  for (let index = 0; index < 2; index += 1) {
+    const path = `listingPhotos/${users.host.uid}/${request.listingId}/${randomUUID()}.webp`;
+    const object = ref(storage, path);
+    await uploadBytes(object, new Uint8Array([0x52, 0x49, 0x46, 0x46, index]), { contentType: "image/webp" });
+    uploads.push({ path, url: await getDownloadURL(object) });
+  }
+  const save = httpsCallable(functions, "updateListingPhotos");
+  const base = {
+    schemaVersion: 1,
+    listingId: request.listingId,
+    expectedPhotoFingerprint: photoFingerprint(initial),
+  };
+  const attempts = [
+    {
+      expectedCode: "functions/invalid-argument",
+      data: { photos: ["https://attacker.example/image.webp"], photoAssets: [] },
+    },
+    {
+      expectedCode: "functions/permission-denied",
+      data: {
+        photos: [uploads[0].url],
+        photoAssets: [{
+          url: uploads[0].url,
+          path: `listingPhotos/${users.other.uid}/${request.listingId}/${randomUUID()}.webp`,
+        }],
+      },
+    },
+    {
+      expectedCode: "functions/invalid-argument",
+      data: {
+        photos: [uploads[0].url, uploads[1].url],
+        photoAssets: [uploads[1], uploads[0]],
+      },
+    },
+    {
+      expectedCode: "functions/invalid-argument",
+      data: { photos: Array.from({ length: 9 }, () => "https://example.test/photo.webp"), photoAssets: [] },
+    },
+    {
+      expectedCode: "functions/aborted",
+      data: { expectedPhotoFingerprint: "0".repeat(64), photos: [], photoAssets: [] },
+    },
+  ];
+  try {
+    for (const attempt of attempts) {
+      const beforePublic = await read(`listings/${request.listingId}`);
+      const beforePrivate = await read(`listingPrivate/${request.listingId}`);
+      await assert.rejects(
+        () => save({ ...base, ...attempt.data, operationId: randomUUID() }),
+        (error) => error.code === attempt.expectedCode
+      );
+      assert.deepEqual(await read(`listings/${request.listingId}`), beforePublic);
+      assert.deepEqual(await read(`listingPrivate/${request.listingId}`), beforePrivate);
+    }
+  } finally {
+    for (const upload of uploads) await deleteObject(ref(storage, upload.path));
+  }
 });
 
 test("prospective-host inquiries are private, validated, and idempotent for the authenticated sender", async () => {

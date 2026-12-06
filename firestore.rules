@@ -1011,29 +1011,19 @@ service cloud.firestore {
       allow list: if isOwner()
         || (signedIn() && resource.data.hostId == request.auth.uid)
         || resource.data.get('publicPrivacyVersion', null) == 1;
-      allow create: if emailVerified()
-        && request.resource.data.hostId == request.auth.uid
-        && safeTypedListing(request.resource.data, listingId);
-      allow update: if emailVerified()
-        && resource.data.hostId == request.auth.uid
-        && request.resource.data.hostId == resource.data.hostId
-        && (!resource.data.keys().hasAny(['listingType']) || request.resource.data.keys().hasAny(['listingType']))
-        && safeTypedListingUpdate(resource.data, request.resource.data, listingId);
+      allow create, update: if false;
       allow delete: if false;
     }
 
     match /listingPrivate/{listingId} {
       allow get: if emailVerified() && ownsListing(listingId);
       allow list: if false;
-      allow create: if ownsTypedListingAfter(listingId)
-        && !request.resource.data.keys().hasAny(['isDemoRecord'])
-        && safeListingPrivate(request.resource.data, request.auth.uid);
-      allow update: if emailVerified()
-        && ownsListing(listingId)
-        && resource.data.hostId == request.auth.uid
-        && request.resource.data.get('isDemoRecord', null) == resource.data.get('isDemoRecord', null)
-        && safeListingPrivate(request.resource.data, request.auth.uid);
+      allow create, update: if false;
       allow delete: if false;
+    }
+
+    match /listingWriteReceipts/{receiptId} {
+      allow read, write: if false;
     }
 
     match /bookings/{bookingId} {

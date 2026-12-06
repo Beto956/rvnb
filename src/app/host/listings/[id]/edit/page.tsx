@@ -4,14 +4,14 @@ import React, { useEffect, useRef, useState } from "react";
 import type { PhotoFields } from "@/lib/listing-photos";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { deleteField, doc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
+import { doc, getDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import { listingFieldEdits, listingType, readAccommodation } from "@/lib/listing-types";
 import { normalizeStayAmenities } from "@/lib/stay-amenities";
 import { normalizePricingDetails } from "@/lib/pricing-estimate";
 import { normalizeRvCompatibility } from "@/lib/rv-compatibility";
-import { setPrivateListingDocument } from "@/lib/listing-location-fields";
+import { updateListing, type ListingPrivateFields } from "@/lib/listing-write-client";
 
 import HostGuard from "../../../../components/HostGuard";
 import HostListingForm, {
@@ -23,8 +23,6 @@ import HostListingForm, {
   PricingType,
   backLink,
   buildListingFields,
-  buildPrivateLocationFields,
-  buildPublicLocationFields,
   geocodeCityState,
   restoreManualLocation,
   resolveLocationFields,
@@ -56,6 +54,7 @@ type LoadState =
       /** Sensitive legacy field still exists on the publicly readable listing document. */
       hasPublicLegacyAccessInstructions: boolean;
       isDemoRecord: boolean;
+      writeRevision: number;
     };
 
 type RawAmenities = { power: string; water: string; sewer: string; laundry: string };
@@ -199,6 +198,7 @@ function EditListingContent() {
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<string>("");
   const canRedirect = useRef(true);
+  const pendingWrite = useRef<{ signature: string; operationId: string } | null>(null);
 
   // When the signed-in user (or listing id) changes, drop the previous user's listing data
   // immediately and show the loading state until the effect below re-fetches the listing and
@@ -210,6 +210,7 @@ function EditListingContent() {
     setLoadedKey(loadKey);
     setLoadState({ kind: "loading" });
     setStatus("");
+    pendingWrite.current = null;
   }
 
   useEffect(() => {
@@ -241,8 +242,11 @@ function EditListingContent() {
         const privateLat = readNumber(privateData.exactLat);
         const privateLng = readNumber(privateData.exactLng);
         const hasPrivateCoordinates = privateLat !== null && privateLng !== null;
-        const exactLat = hasPrivateCoordinates ? privateLat : readNumber(data.lat);
-        const exactLng = hasPrivateCoordinates ? privateLng : readNumber(data.lng);
+        const hasUnmarkedLegacyCoordinates = data.locationPrecision !== "coarse";
+        const exactLat = hasPrivateCoordinates ? privateLat
+          : hasUnmarkedLegacyCoordinates ? readNumber(data.lat) : null;
+        const exactLng = hasPrivateCoordinates ? privateLng
+          : hasUnmarkedLegacyCoordinates ? readNumber(data.lng) : null;
         const exactLocation: Extract<GeocodeResult, { ok: true }> | null =
           exactLat !== null && exactLng !== null
             ? {
@@ -271,6 +275,7 @@ function EditListingContent() {
         const hasPublicLegacyAccessInstructions =
           typeof rawCompatibility.accessInstructions === "string"
           && rawCompatibility.accessInstructions.trim().length > 0;
+        const storedRevision = privateData.writeRevision;
         setLoadState({
           kind: "ready",
           photos: data,
@@ -282,6 +287,8 @@ function EditListingContent() {
           legacyHints: unrecognizedAmenities(rawAmenities),
           hasPublicLegacyAccessInstructions,
           isDemoRecord: privateData.isDemoRecord === true,
+          writeRevision: typeof storedRevision === "number"
+            && Number.isSafeInteger(storedRevision) && storedRevision >= 0 ? storedRevision : 0,
         });
         if (hasPublicLegacyAccessInstructions) {
           setStatus("⚠️ This listing contains legacy arrival instructions in a publicly readable field. Saving is blocked until an owner-authorized audit and migration are completed.");
@@ -336,7 +343,19 @@ function EditListingContent() {
     try {
       // Owner field (hostId) and createdAt are intentionally never written here.
       // Nested field patches preserve unrecognized stored keys, not just unrelated root data.
-      const updates = listingFieldEdits(buildListingFields(initial), buildListingFields(values));
+      const initialPublicFields = buildListingFields(initial);
+      const nextPublicFields = buildListingFields(values);
+      const updates = listingFieldEdits(initialPublicFields, nextPublicFields);
+      const typeSpecificFields = [
+        "maxLengthFt", "hookups", "rvCompatibility", "power", "water", "sewer", "laundry",
+        "pullThrough", "trashPickup", "securityCameras", "gym", "accommodation", "stayAmenities",
+      ];
+      for (const field of typeSpecificFields) {
+        if (Object.prototype.hasOwnProperty.call(initialPublicFields, field)
+          && !Object.prototype.hasOwnProperty.call(nextPublicFields, field)) {
+          updates[field] = null;
+        }
+      }
 
       // If the host never interacted with a stored amenity field, write its original string
       // back instead of the re-derived value, so legacy values (e.g. "30/50 amp") are never
@@ -380,32 +399,37 @@ function EditListingContent() {
         }
       }
 
-      if (exactLocation) {
-        const publicLocation = buildPublicLocationFields(exactLocation);
-        if (!publicLocation) throw new Error("The listing location is outside valid coordinate ranges.");
-        Object.assign(updates, publicLocation);
-      } else {
-        updates.lat = deleteField();
-        updates.lng = deleteField();
-      }
-      updates.placeId = deleteField();
-      updates.geocodeAddress = deleteField();
-
-      const batch = writeBatch(db);
-      batch.update(doc(db, "listings", listingId), updates);
-      setPrivateListingDocument(batch, doc(db, "listingPrivate", listingId), {
-        hostId: userUid,
+      const publicPatch = Object.fromEntries(Object.entries(updates).filter(([key]) =>
+        !["hostId", "createdAt", "publicPrivacyVersion", "lat", "lng", "locationPrecision",
+          "geocodeAddress", "formattedAddress", "placeId"].includes(key)));
+      const privateFields: ListingPrivateFields = {
         accessInstructions: values.privateAccessInstructions.trim(),
-        ...(loadState.kind === "ready" && loadState.isDemoRecord ? { isDemoRecord: true } : {}),
-        ...(exactLocation ? buildPrivateLocationFields(exactLocation) : {
-          exactLat: deleteField(),
-          exactLng: deleteField(),
-          geocodeAddress: deleteField(),
-          placeId: deleteField(),
-        }),
-        updatedAt: serverTimestamp(),
+        exactLocation: exactLocation ? {
+          lat: exactLocation.lat,
+          lng: exactLocation.lng,
+          geocodeAddress: exactLocation.geocodeAddress ?? exactLocation.formattedAddress ?? "",
+          placeId: exactLocation.placeId ?? "",
+        } : null,
+      };
+      const requestBase = {
+        schemaVersion: 1 as const,
+        listingId,
+        expectedRevision: loadState.writeRevision,
+        publicPatch,
+        privateFields,
+      };
+      const signature = JSON.stringify(requestBase);
+      if (pendingWrite.current?.signature !== signature) {
+        pendingWrite.current = { signature, operationId: crypto.randomUUID() };
+      }
+      const result = await updateListing({
+        ...requestBase,
+        operationId: pendingWrite.current.operationId,
       });
-      await batch.commit();
+      pendingWrite.current = null;
+      setLoadState((current) => current.kind === "ready"
+        ? { ...current, writeRevision: result.writeRevision }
+        : current);
 
       if (geocodeWarning) {
         // Stay on the page so the warning is visible.
@@ -416,7 +440,7 @@ function EditListingContent() {
       return listingId;
     } catch (e) {
       console.error(e);
-      setStatus("❌ Could not save listing changes.");
+      setStatus(`❌ Could not save listing changes: ${e instanceof Error ? e.message : "The request was rejected."}`);
     } finally {
       setSaving(false);
     }
