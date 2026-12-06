@@ -384,7 +384,8 @@ that is a separate policy decision.
 
 ### Acceptance and regression results
 
-All acceptance below is local, isolated, and uncommitted:
+All acceptance below is local and isolated; the implementation and handoff are
+synchronized in commits `8f4f102` and `85e78ec`:
 
 | Gate | Result |
 |---|---|

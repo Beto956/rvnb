@@ -522,7 +522,7 @@ candidate. The original Grok evidence package, payloads, identifiers, and
 historical findings were not edited. Current local Git baseline:
 `phase-2/core-marketplace` at
 `79aa91cf6ce0f0e031e9d1596386f8318adb3c60`; implementation is synchronized
-in commit `8f4f102` and documentation is pending the reviewed docs commit.
+in commit `8f4f102` and documentation in commit `85e78ec`.
 Local results below are not Grok acceptance. Keep every original independent
 status unchanged until Grok completes its own retest.
 
