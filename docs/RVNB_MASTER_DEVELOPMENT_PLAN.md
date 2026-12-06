@@ -1856,7 +1856,7 @@ another user cannot grant a host role by editing a profile.
 
 ### Local disposition and rollout boundary
 
-The isolated Functions run passed 39/39 tests, including the original MD-01
+The isolated Functions run passed 41/41 tests, including the original MD-01
 and MD-02 case groups (30/30 and 33/33), all 305 mapped denial probes, orphan,
 receipt, revision, photo, booking-snapshot, and concurrency cases. The final
 full-regression, type-check, lint, and synthetic-build results are recorded in
@@ -1864,6 +1864,13 @@ full-regression, type-check, lint, and synthetic-build results are recorded in
 with a verified synthetic host in a fresh emulator project; location was
 omitted and emulator mode disabled manual Maps/geocoding integrations; no
 external Maps/geocoding request was issued.
+
+The later targeted corrections retain the full regression results at 328
+passed, 6 intentionally skipped, and 0 failed on Node v22.23.5; the two-test
+increase from the earlier 326-pass aggregate is from MD-A/MD-B and
+AUD-TW-01 Functions regressions. Browser SW-01 verification is not claimed;
+the fresh browser attempt was inconclusive due to detached development-server
+HMR failures. See the 2026-12-06 targeted-corrections addendum.
 
 Future production release remains unapproved. The proposed sequence is:
 deploy and verify trusted Functions; schedule a controlled listing-write
@@ -1877,3 +1884,21 @@ upgrade, Git synchronization, commit, push, or Phase 3 work was authorized.
 The verified recovery checkpoint is outside the repository at
 `C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-trusted-listing-writer-recovery-20261205.zip`;
 the adjacent `.sha256` file records its digest.
+
+## 28. Targeted trusted writer corrections — 2026-12-06
+
+The baseline remains `b67b655542a43bd76e208b56e8d121257f2688de`. Grok
+independently reported MD-02 32/33 and required only MD-A, MD-B, and
+AUD-TW-01. Architecture, SEC-24 closure, 305/305 denials, direct-write
+lockdown, and the existing Low backlog are preserved.
+
+MD-A closes the listingType fallback by rejecting missing, null, and unknown
+type results for typed listings and validates resulting documents completely.
+MD-B restores the legacy nearbyAttractions 1,000-character limit. AUD-TW-01
+updates the real host edit payload builder so cleared fields are not restored
+from stored legacy amenities.
+
+Local Functions regression evidence includes 30/30 MD-01, 33/33 MD-02,
+305/305 security denials, MD-A/MD-B and real edit-payload coverage.
+Recovery: `C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-targeted-trusted-writer-corrections-20261206.zip`;
+the adjacent `.sha256` sidecar records the verified archive digest.

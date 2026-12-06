@@ -392,15 +392,15 @@ synchronized in commits `8f4f102` and `85e78ec`:
 | MD-01 trusted creation | 30/30 original valid cases passed through `createListing`, preserving case identifiers and form-built values across five types and location variants. |
 | MD-02 trusted edits | 33/33 original valid cases passed through v1 callables: 10 UPDRAW, 17 EDITFORM, and 6 additional retests. |
 | SEC-24 / mapped security denials | 305/305 original probes produced mapped specific denials, with no partial public/private/receipt writes. Malicious-payload probes used verified authorized hosts; authentication and authorization probes remained separate. |
-| Functions acceptance/regressions | 39/39 passed, including orphan/companion handling, receipt retry and reuse, stale/concurrent revisions, photo metadata, booking snapshot preservation, and booking contention at N=2, N=5, and N=10. |
+| Functions acceptance/regressions | 41/41 passed, including orphan/companion handling, receipt retry and reuse, stale/concurrent revisions, photo metadata, booking snapshot preservation, and booking contention at N=2, N=5, and N=10. |
 | Unit tests | 127 passed; 3 emulator-only tests skipped; 0 failed. |
 | Firestore emulator integration | 39/39 passed. |
 | Auth emulator | 1/1 passed. |
 | Firestore Rules | 104 passed; 3 emulator-only tests skipped; 0 failed. |
 | Storage Rules | 8/8 passed. |
-| Functions emulator | 39/39 passed. |
+| Functions emulator | 41/41 passed. |
 | Demo launcher | 8/8 passed. |
-| Full regression aggregate | `npm run test:regression` on Node v22.23.5: 326 passed, 6 skipped, 0 failed (332 total). |
+| Full regression aggregate | `npm run test:regression` on Node v22.23.5: 328 passed, 6 skipped, 0 failed (334 total). Reconciled from the existing suite logs: the prior aggregate predated the two additional Functions regressions. |
 | TypeScript | `npm exec -- tsc --noEmit` passed on Node v22.23.5. |
 | ESLint | `npm run lint` passed: 0 errors, 25 warnings. |
 | Synthetic production build | `npm run build` passed on Node v22.23.5 with synthetic Firebase config and explicitly blank Maps/geocoding keys. |
@@ -414,6 +414,15 @@ denied; reauthentication refreshed the verified token and the workflow then
 succeeded. The emulator-mode local geocode path displayed its disabled warning;
 no location was submitted and no external Maps/geocoding request was made.
 This is not live Maps verification.
+
+The six full-regression skips are intentional: the unit run skips three
+emulator-gated cases (`host-growth.test.js` deployed-gate emulator contract;
+`listing-ratings.test.js` published-listing query emulator test; and
+`unique-stays.test.js` listing/inquiry Rules emulator contract) because the
+unit stage does not start Firestore. The Rules run skips three superseded
+direct-Rules typed-listing/MD-01 acceptance tests because those cases are now
+exercised through trusted callables in `functions/functions-emulator.test.js`.
+The separate emulator and callable suites run and pass those supported paths.
 
 An intermediate build attempt set the emulator-only Firebase flag during a
 production build and was correctly blocked by the existing demo-mode guard.
@@ -484,3 +493,39 @@ Keep original IDs and payloads, require exact expected error classes and
 no-partial-write checks, rerun direct-write/Storage/photo/booking regressions,
 and record independent results without reclassifying original statuses.
 Detailed mapping and procedure are in `docs/PHASE2_GROK_QA_HANDOFF.md`.
+
+## Targeted trusted writer corrections — 2026-12-06
+
+Grok independently found 32/33 for MD-02 and required three scoped corrections.
+Grok did not require a trusted-writer redesign.
+
+- **MD-A:** `validatePublicFields` now rejects every explicitly present
+  `listingType` that is null or unsupported instead of entering legacy
+  validation. Updates that remove a previously typed `listingType` are rejected
+  through the resulting typed-document invariant. Legacy records without a
+  listing type remain eligible for the compatible legacy path only. `rvCompatibility`
+  privacy checks now reject only explicit private markers; incomplete nested
+  values reach strict nested validation.
+- **MD-B:** legacy public validation restores the 1,000-character
+  `nearbyAttractions` boundary. Exact 1,000-character values pass; 1,001
+  characters are rejected. Safe legacy fields and known legacy shapes remain
+  compatible.
+- **AUD-TW-01:** the real host edit payload builder now guards an explicitly
+  cleared incompatible field with `updates[field] === null`. A stored power
+  value is therefore cleared rather than restored for RV/land-to-accommodation
+  transitions. SW-01 and RV/land transitions to cabin, host RV and mobile home
+  are covered by permanent regressions.
+
+Local verification: the Functions emulator suite passed 41/41 tests,
+including MD-01 30/30, MD-02 33/33, 305/305 denial probes, MD-A/MD-B, and the
+AUD-TW-01 real payload test. The complete regression aggregate is 328 passed,
+6 skipped, 0 failed; no regression suite was rerun solely for synchronization.
+The source edit-page payload test and callable SW-01 case pass, but the
+fresh-browser attempt was not completed reliably because the detached Next
+development session had HMR failures. No browser acceptance for SW-01 is
+claimed; no external Maps request was made.
+The two Low findings and all production-only blockers remain preserved.
+Independent acceptance is not declared.
+The targeted-corrections recovery archive is
+`C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-targeted-trusted-writer-corrections-20261206.zip`;
+the adjacent `.sha256` sidecar records the verified archive digest.

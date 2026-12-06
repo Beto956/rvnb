@@ -515,6 +515,47 @@ The verified recovery checkpoint is outside the repository at
 `C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-md01-recovery-20261205.zip`;
 the adjacent `.sha256` file records its digest.
 
+## Targeted trusted writer correction retest — 2026-12-06
+
+Grok's independent 32/33 MD-02 result was traced to MD-A and AUD-TW-01:
+typed listings could enter legacy validation after an invalid listingType
+result, and stored power could be restored after an accommodation transition.
+Grok also required MD-B's legacy 1,000-character nearby-attractions limit.
+
+Local corrections:
+
+1. `functions/listings.js` rejects null and unsupported `listingType` values,
+   rejects removal of an existing typed listing type, and validates every
+   resulting typed document with the complete type-specific validator.
+   `nearbyAttractions` is capped at 1,000 in both typed and legacy paths.
+2. The edit page has a real `buildListingEditPatch` helper. Its restore guard
+   skips a field when `updates[field] === null`, so explicitly cleared power
+   is not restored from raw legacy amenities.
+
+Permanent regressions cover MD-A across all five types, invalid nested
+accommodation/amenity/RV fields, hookups, dimensions and oversized text,
+unchanged public/private/revision/receipt state on rejection, MD-B exact
+1,000/oversized 1,001 boundaries, and RV/land transitions to cabin, host RV,
+and mobile home. SW-01 is retained in the 33-case MD-02 matrix and is also
+covered by the real edit-payload test. The current Functions suite is 41/41;
+the complete existing Node 22 regression log reconciles to 328 passed,
+6 intentionally skipped, and 0 failed (the prior 326-pass aggregate preceded
+the two added Functions tests). The skips are three emulator-only unit tests
+and three superseded typed-listing Rules tests, now covered by emulator and
+trusted-callable suites respectively.
+
+Browser limitation: the fresh browser session did not complete reliably due
+to detached Next development HMR failures. The callable SW-01 matrix and real
+edit-page payload-builder regression pass, but do not claim browser acceptance.
+No Maps request was made.
+
+Grok's independent SEC-24 closure and 305/305 denial result remain
+unchanged. The original independent harnesses remain preserved. The
+candidate is not reclassified as independently accepted.
+Recovery archive:
+`C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-targeted-trusted-writer-corrections-20261206.zip`;
+the adjacent `.sha256` sidecar records the verified archive digest.
+
 ## Trusted listing writer retest handoff — 2026-12-05
 
 This is an additive local handoff for the founder-authorized MD-02 / SEC-24
