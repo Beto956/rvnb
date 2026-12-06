@@ -110,7 +110,7 @@ const md02AppModules = (() => {
     location: load("src/lib/listing-location-fields.ts"),
     edit: load(
       "src/app/host/listings/[id]/edit/page.tsx",
-      "\nexports.__listingToFormValues = listingToFormValues;"
+      "\nexports.__listingToFormValues = listingToFormValues;\nexports.__buildListingEditPatch = buildListingEditPatch;"
     ),
   };
 })();
@@ -996,6 +996,114 @@ test("trusted listing updates support all cross-type transitions without stale t
         assert.equal(saved.accommodation, undefined, `${fromType} to ${toType}`);
         assert.equal(saved.stayAmenities, undefined, `${fromType} to ${toType}`);
       }
+    }
+  }
+});
+
+test("MD-A and MD-B reject invalid typed results and legacy nearbyAttractions boundaries fail closed", async () => {
+  await signIn(users.host);
+  const create = httpsCallable(functions, "createListing");
+  const update = httpsCallable(functions, "updateListing");
+
+  for (const type of ["rv_space", "land_space", "cabin", "host_rv", "mobile_home"]) {
+    const listingId = `md-a-${type}-${randomUUID()}`;
+    const built = await md02Build(users.host.uid, type, "minimum", "manual");
+    await create(md02CallableCreateRequest(listingId, built));
+    const privateBefore = await read(`listingPrivate/${listingId}`);
+    const publicBefore = await read(`listings/${listingId}`);
+    const receiptBefore = await admin.firestore(adminApp).collection("listingWriteReceipts").get();
+
+    const rejectPatch = async (patch, expectedCode, label) => {
+      await assert.rejects(
+        md02UpdateCallable(listingId, md02AppModules.edit.__listingToFormValues(publicBefore, privateBefore), patch),
+        (error) => {
+          if (error.code !== `functions/${expectedCode}`) {
+            throw new Error(`${type} ${label}: expected functions/${expectedCode}, got ${error.code}: ${error.message}`);
+          }
+          return true;
+        }
+      );
+      assert.deepEqual(await read(`listings/${listingId}`), publicBefore);
+      assert.deepEqual(await read(`listingPrivate/${listingId}`), privateBefore);
+      const receiptAfter = await admin.firestore(adminApp).collection("listingWriteReceipts").get();
+      assert.equal(receiptAfter.size, receiptBefore.size);
+    };
+
+    await rejectPatch({ listingType: null }, "invalid-argument", "remove listingType");
+    await rejectPatch({ listingType: "unsupported" }, "invalid-argument", "unsupported listingType");
+    await rejectPatch({ listingType: null, nearbyAttractions: "N".repeat(1001) }, "invalid-argument", "remove type and oversized nearby");
+    await rejectPatch({ title: "T".repeat(201) }, "invalid-argument", "oversized title");
+    await rejectPatch({ description: "D".repeat(801) }, "invalid-argument", "oversized description");
+
+    if (["cabin", "host_rv", "mobile_home"].includes(type)) {
+      await rejectPatch({ accommodation: { maxGuests: 0 } }, "invalid-argument", "invalid accommodation");
+      await rejectPatch({ stayAmenities: { wifi: "maybe" } }, "invalid-argument", "invalid amenities");
+    } else {
+      await rejectPatch({ maxLengthFt: -1 }, "invalid-argument", "invalid maxLengthFt");
+      await rejectPatch({ hookups: "Impossible" }, "invalid-argument", "invalid hookups");
+      await rejectPatch({ rvCompatibility: { rvTypesAllowed: ["Unknown"] } }, "invalid-argument", "invalid RV compatibility");
+    }
+  }
+
+  for (const baseType of ["rv_space", "land_space"]) {
+    const listingId = `md-b-${baseType}-${randomUUID()}`;
+    await seed(`listings/${listingId}`, {
+      hostId: users.host.uid,
+      publicPrivacyVersion: 1,
+      title: "Safe legacy listing",
+      city: "Austin",
+      state: "TX",
+      description: "Legacy compatibility fixture",
+      price: 90,
+      pricingType: "Night",
+      nearbyAttractions: "",
+    });
+    await seed(`listingPrivate/${listingId}`, {
+      hostId: users.host.uid,
+      accessInstructions: "",
+      writeRevision: 0,
+    });
+    await update({
+      schemaVersion: 1,
+      operationId: randomUUID(),
+      listingId,
+      expectedRevision: 0,
+      publicPatch: { nearbyAttractions: "N".repeat(1000) },
+      privateFields: { accessInstructions: "", exactLocation: null },
+    });
+    assert.equal((await read(`listings/${listingId}`)).nearbyAttractions.length, 1000);
+
+    await assert.rejects(update({
+      schemaVersion: 1,
+      operationId: randomUUID(),
+      listingId,
+      expectedRevision: (await read(`listingPrivate/${listingId}`)).writeRevision,
+      publicPatch: { nearbyAttractions: "N".repeat(1001) },
+      privateFields: { accessInstructions: "", exactLocation: null },
+    }), (error) => error.code === "functions/invalid-argument");
+    assert.equal((await read(`listings/${listingId}`)).nearbyAttractions.length, 1000);
+  }
+});
+
+test("AUD-TW-01 real edit-page patch builder clears stored power across RV and land transitions", async () => {
+  for (const fromType of ["rv_space", "land_space"]) {
+    for (const toType of ["cabin", "host_rv", "mobile_home"]) {
+      const initial = md02Values(fromType, "minimum", "none");
+      initial.power30 = true;
+      initial.power50 = true;
+      const next = md02Values(toType, "minimum", "none");
+      const touched = { power30: false, power50: false, water: false, sewer: false, laundry: false };
+      const rawAmenities = { power: "30/50 amp", water: "Yes", sewer: "None", laundry: "Washer/Dryer" };
+      const patch = md02AppModules.edit.__buildListingEditPatch(
+        initial,
+        next,
+        touched,
+        rawAmenities,
+        {}
+      );
+      assert.equal(patch.power, null, `${fromType} to ${toType}`);
+      assert.equal(Object.hasOwn(patch, "power"), true);
+      assert.equal(patch.listingType, toType);
     }
   }
 });

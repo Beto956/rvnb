@@ -117,6 +117,39 @@ function safePricingType(v: unknown): PricingType {
   return v === "Night" || v === "Weekly" || v === "Monthly" ? v : "Night";
 }
 
+function buildListingEditPatch(
+  initial: ListingFormValues,
+  values: ListingFormValues,
+  touched: AmenityTouches,
+  rawAmenities: RawAmenities,
+  legacyHints: Partial<Record<AmenityField, string>>,
+): Record<string, unknown> {
+  const initialPublicFields = buildListingFields(initial);
+  const nextPublicFields = buildListingFields(values);
+  const updates = listingFieldEdits(initialPublicFields, nextPublicFields);
+  const typeSpecificFields = [
+    "maxLengthFt", "hookups", "rvCompatibility", "power", "water", "sewer", "laundry",
+    "pullThrough", "trashPickup", "securityCameras", "gym", "accommodation", "stayAmenities",
+  ];
+  for (const field of typeSpecificFields) {
+    if (Object.prototype.hasOwnProperty.call(initialPublicFields, field)
+      && !Object.prototype.hasOwnProperty.call(nextPublicFields, field)) {
+      updates[field] = null;
+    }
+  }
+
+  (["power", "water", "sewer", "laundry"] as const).forEach((field) => {
+    if (!(field in updates)
+      || updates[field] === null
+      || !rawAmenities[field]
+      || touched[field]) return;
+    const recognized = field !== "power" && !legacyHints[field];
+    if (!recognized) updates[field] = rawAmenities[field];
+  });
+
+  return updates;
+}
+
 /** Reverse of buildListingFields: maps a stored listing doc back into form values. */
 function listingToFormValues(data: ListingDoc, privateData: ListingDoc = {}): ListingFormValues {
   const legacyAmenities =
@@ -343,34 +376,13 @@ function EditListingContent() {
     try {
       // Owner field (hostId) and createdAt are intentionally never written here.
       // Nested field patches preserve unrecognized stored keys, not just unrelated root data.
-      const initialPublicFields = buildListingFields(initial);
-      const nextPublicFields = buildListingFields(values);
-      const updates = listingFieldEdits(initialPublicFields, nextPublicFields);
-      const typeSpecificFields = [
-        "maxLengthFt", "hookups", "rvCompatibility", "power", "water", "sewer", "laundry",
-        "pullThrough", "trashPickup", "securityCameras", "gym", "accommodation", "stayAmenities",
-      ];
-      for (const field of typeSpecificFields) {
-        if (Object.prototype.hasOwnProperty.call(initialPublicFields, field)
-          && !Object.prototype.hasOwnProperty.call(nextPublicFields, field)) {
-          updates[field] = null;
-        }
-      }
-
-      // If the host never interacted with a stored amenity field, write its original string
-      // back instead of the re-derived value, so legacy values (e.g. "30/50 amp") are never
-      // silently downgraded to "None". Any real interaction (including clearing every box)
-      // saves the new value.
-      const raw = loadState.rawAmenities;
-      (["power", "water", "sewer", "laundry"] as const).forEach((field) => {
-        if (!(field in updates) || !raw[field] || touched[field]) return;
-        // Untouched water/sewer/laundry values that recognizably map to a checkbox state
-        // (e.g. "yes", " both ") keep the canonical value from buildListingFields ("Yes",
-        // "Both", ...), which is the exact form search/page.tsx filters on. Power always keeps
-        // its stored text (search matches it by substring), as do unrecognized values.
-        const recognized = field !== "power" && !loadState.legacyHints[field];
-        if (!recognized) updates[field] = raw[field];
-      });
+      const updates = buildListingEditPatch(
+        initial,
+        values,
+        touched,
+        loadState.rawAmenities,
+        loadState.legacyHints,
+      );
 
       let exactLocation = loadState.exactLocation;
       if (!locationUnchanged) {

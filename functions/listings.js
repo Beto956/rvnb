@@ -227,8 +227,12 @@ function validatePublicFields(data, { create = false } = {}) {
     fail("invalid-argument", "A supported listingType is required.");
   }
   const type = data.listingType;
-  const typed = LISTING_TYPES.has(type);
-  if (typed && type !== undefined) {
+  const hasListingType = Object.hasOwn(data, "listingType");
+  if (hasListingType && !LISTING_TYPES.has(type)) {
+    fail("invalid-argument", "A supported listingType is required.");
+  }
+  const typed = hasListingType && LISTING_TYPES.has(type);
+  if (typed) {
     boundedString(data.title, 200, "title", false);
     boundedString(data.city, 120, "city", false);
     if (typeof data.state !== "string" || !/^[A-Z]{2}$/.test(data.state)) {
@@ -300,6 +304,7 @@ function validateLegacyPublicFields(data) {
     fail("failed-precondition", "This legacy listing has an unsupported state value.");
   }
   if (data.description !== undefined) boundedString(data.description, 800, "description");
+  if (data.nearbyAttractions !== undefined) boundedString(data.nearbyAttractions, 1000, "nearbyAttractions");
   if (data.price !== undefined && !isValidMoneyAmount(data.price)) fail("invalid-argument", "price is invalid.");
   if (data.pricePerNight !== undefined && !isValidMoneyAmount(data.pricePerNight)) {
     fail("failed-precondition", "This legacy listing has an unsupported price.");
@@ -465,16 +470,32 @@ function applyPublicPatch(current, patch) {
   return result;
 }
 
-function validatePublicDocument(data, uid, listingId, { create = false } = {}) {
+function isTypedPrivacyShape(data) {
+  return data.publicPrivacyVersion === 1 && (
+    Object.hasOwn(data, "listingType")
+    || Object.hasOwn(data, "accommodation")
+    || Object.hasOwn(data, "stayAmenities")
+    || Object.hasOwn(data, "rvCompatibility")
+    || Object.hasOwn(data, "maxLengthFt")
+    || Object.hasOwn(data, "hookups")
+  );
+}
+
+function validatePublicDocument(data, uid, listingId, { create = false, requireTyped = false } = {}) {
   if (!isRecord(data) || data.hostId !== uid || data.publicPrivacyVersion !== 1) {
     fail("failed-precondition", "The public listing does not satisfy its ownership and privacy invariants.");
+  }
+  if (requireTyped && !LISTING_TYPES.has(data.listingType)) {
+    fail("invalid-argument", "A supported listingType is required for typed listing updates.");
   }
   for (const key of ["exactLat", "exactLng", "accessInstructions", "arrivalInstructions", "gateCode"]) {
     if (Object.hasOwn(data, key)) fail("failed-precondition", "Private information cannot be stored on the public listing.");
   }
   publicSecrets(data);
   if (data.rvCompatibility !== undefined
-    && (!isRecord(data.rvCompatibility) || data.rvCompatibility.accessInstructions !== "")) {
+    && (!isRecord(data.rvCompatibility)
+      || (Object.hasOwn(data.rvCompatibility, "accessInstructions")
+        && data.rvCompatibility.accessInstructions !== ""))) {
     fail("failed-precondition", "Private arrival information cannot be stored in public RV compatibility.");
   }
   validatePublicFields(Object.fromEntries(
@@ -802,7 +823,9 @@ async function updateListing(db, auth, data) {
         || Object.hasOwn(currentPublic, "formattedAddress")) {
         fail("failed-precondition", "This listing is not eligible for private-document repair; an owner-authorized review is required.");
       }
-      validatePublicDocument(currentPublic, uid, data.listingId);
+      validatePublicDocument(currentPublic, uid, data.listingId, {
+        requireTyped: isTypedPrivacyShape(currentPublic),
+      });
     }
     validateCurrentPhotoState(currentPublic, uid, data.listingId);
     const currentRevision = currentPrivate?.writeRevision ?? 0;
@@ -817,7 +840,9 @@ async function updateListing(db, auth, data) {
       delete nextPublic.lng;
       delete nextPublic.locationPrecision;
     }
-    validatePublicDocument(nextPublic, uid, data.listingId);
+    validatePublicDocument(nextPublic, uid, data.listingId, {
+      requireTyped: isTypedPrivacyShape(currentPublic) || isTypedPrivacyShape(nextPublic),
+    });
     const privateDoc = validatePrivateInputAndBuild(
       data.privateFields,
       uid,
