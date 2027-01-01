@@ -42,6 +42,21 @@ export async function closeSpotRequest(requestId: string): Promise<void> {
   await callable({ requestId });
 }
 
+// The respond page shares one field set with the legacy generic-offer write; these keys are
+// stamped by the trusted callable itself and are rejected by its strict allowlist if sent.
+const SERVER_MANAGED_RESPONSE_KEYS = new Set([
+  "submissionType", "sourceType", "sourcePage", "status", "reviewStage",
+  "requestId", "hostId", "requesterId", "createdAt", "updatedAt",
+]);
+
+export function linkedResponsePayload(
+  response: Record<string, string | number | boolean>,
+): Record<string, string | number | boolean> {
+  return Object.fromEntries(
+    Object.entries(response).filter(([key]) => !SERVER_MANAGED_RESPONSE_KEYS.has(key)),
+  );
+}
+
 export async function submitLinkedSpotResponse(
   requestId: string,
   response: Record<string, string | number | boolean>,
@@ -50,7 +65,7 @@ export async function submitLinkedSpotResponse(
     { requestId: string; response: typeof response },
     { responseId: string }
   >(functions, "submitLinkedSpotResponse");
-  return (await callable({ requestId, response })).data.responseId;
+  return (await callable({ requestId, response: linkedResponsePayload(response) })).data.responseId;
 }
 
 export async function acceptSpotResponse(input: {

@@ -13,6 +13,7 @@ export type AccountTrip = {
   id: string;
   bookingStatus: string;
   listingId: string;
+  requestId: string;
   listingTitle: string;
   destination: string;
   checkInLabel: string;
@@ -31,7 +32,7 @@ type Props = {
   trips: AccountTrip[];
   cancellingId: string;
   actionMessage: string;
-  onCancel: (bookingId: string) => void;
+  onCancel: (bookingId: string, options?: { reopenRequest?: boolean }) => void;
 };
 
 const TABS: { key: TripClassification | "cancelledOrDeclined"; label: string }[] = [
@@ -81,7 +82,7 @@ export default function AccountTripsPanel({ loading, error, trips, cancellingId,
   }, [trips]);
 
   return (
-    <section className={styles.sectionBlock} aria-label="My trips">
+    <section id="my-trips" className={styles.sectionBlock} aria-label="My trips">
       <div className={styles.sectionHeader}>
         <div>
           <h2 className={styles.sectionTitle}>My Trips</h2>
@@ -185,7 +186,26 @@ export default function AccountTripsPanel({ loading, error, trips, cancellingId,
                       <Link href={`/account/messages?bookingId=${encodeURIComponent(trip.id)}`} className={styles.itemActionBtn}>
                         Message host
                       </Link>
-                      {(trip.classification === "pending" || trip.classification === "upcoming") && (
+                      {trip.classification === "pending" && trip.requestId ? (
+                        <>
+                          <button
+                            type="button"
+                            className={styles.itemActionBtn}
+                            onClick={() => onCancel(trip.id, { reopenRequest: true })}
+                            disabled={cancellingId === trip.id}
+                          >
+                            {cancellingId === trip.id ? "Cancelling…" : "Cancel and reopen request"}
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.itemActionBtn}
+                            onClick={() => onCancel(trip.id, { reopenRequest: false })}
+                            disabled={cancellingId === trip.id}
+                          >
+                            {cancellingId === trip.id ? "Cancelling…" : "Cancel and close request"}
+                          </button>
+                        </>
+                      ) : (trip.classification === "pending" || trip.classification === "upcoming") && (
                         <button
                           type="button"
                           className={styles.itemActionBtn}
@@ -196,6 +216,12 @@ export default function AccountTripsPanel({ loading, error, trips, cancellingId,
                         </button>
                       )}
                     </div>
+                    {trip.classification === "pending" && trip.requestId && (
+                      <p className={styles.itemText}>
+                        This inquiry came from your Request a Spot. Cancelling it lets you choose whether other hosts can keep responding.
+                        {" "}<Link href={`/account/requests?requestId=${encodeURIComponent(trip.requestId)}`}>View request</Link>
+                      </p>
+                    )}
 
                     {trip.classification === "completed" && (
                       <div className={styles.reviewNotice}>

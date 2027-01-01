@@ -51,6 +51,7 @@ exports.recordEmailVerified = onCall(callable(async (request) => {
   await db.runTransaction(async (transaction) => {
     await notifications.createNotification(transaction, db, {
       recipientId: request.auth.uid,
+      recipientRole: "account",
       actorId: request.auth.uid,
       eventId: `account-email-verified:${request.auth.uid}`,
       type: "account_email_verified",

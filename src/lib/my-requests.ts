@@ -1,4 +1,8 @@
-import { normalizeSpotRequestStatus, readNonEmptyString } from "./request-spot-contract";
+import {
+  normalizeSpotRequestStatus,
+  readNonEmptyString,
+  type SpotRequestClosureReason,
+} from "./request-spot-contract";
 
 export type MyRequest = {
   id: string;
@@ -12,7 +16,15 @@ export type MyRequest = {
   startDate: string;
   endDate: string;
   flexibleDates: boolean;
+  acceptedResponseId: string;
+  bookingId: string;
+  closureReason: SpotRequestClosureReason;
 };
+
+function closureReason(value: unknown): SpotRequestClosureReason {
+  return value === "booking_approved" || value === "dates_expired"
+    || value === "requester_abandoned" || value === "requester_closed" ? value : "";
+}
 
 function dateLabel(value: unknown): string {
   const text = readNonEmptyString(value);
@@ -51,6 +63,9 @@ export function normalizeMyRequest(id: string, data: Record<string, unknown>): M
     startDate: readNonEmptyString(data.startDate),
     endDate: readNonEmptyString(data.endDate),
     flexibleDates: data.flexibleDates === true,
+    acceptedResponseId: readNonEmptyString(data.acceptedResponseId),
+    bookingId: readNonEmptyString(data.bookingId),
+    closureReason: closureReason(data.closureReason),
   };
 }
 

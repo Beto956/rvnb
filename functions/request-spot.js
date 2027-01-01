@@ -451,6 +451,7 @@ async function createLinkedResponse(db, auth, data) {
     if (responseSnap.exists) fail("already-exists", "You already responded to this request.");
     await createNotification(transaction, db, {
       recipientId: request.requesterId,
+      recipientRole: "traveler",
       actorId: uid,
       eventId: `spot-response:${responseId}`,
       type: "spot_response",

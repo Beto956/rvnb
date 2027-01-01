@@ -8,6 +8,7 @@ import { collection, doc, getCountFromServer, getDoc, getDocs, query, where } fr
 import { useAuth } from "@/lib/auth-context";
 import { db } from "@/lib/firebase";
 import { acceptSpotResponse, closeSpotRequest } from "@/lib/request-spot";
+import { spotRequestClosureLabel, spotRequestStatusLabel } from "@/lib/request-spot-contract";
 import { useMyRequests } from "@/lib/use-my-requests";
 import { normalizeHostResponse, type HostResponse, type MyRequest } from "@/lib/my-requests";
 import AuthNav from "../../components/authnav";
@@ -16,6 +17,15 @@ import styles from "./workspace.module.css";
 function responseQuery(uid: string, requestId: string) {
   return query(collection(db, "hostOpportunities"), where("requesterId", "==", uid), where("requestId", "==", requestId));
 }
+
+const REQUEST_FILTERS = {
+  Open: "open",
+  "Awaiting confirmation": "pending_confirmation",
+  Drafts: "draft",
+  Closed: "closed",
+} as const;
+
+type RequestFilter = "All" | keyof typeof REQUEST_FILTERS;
 
 function HostResponseCard({ response, request }: { response: HostResponse; request: MyRequest }) {
   const [profile, setProfile] = useState<"loading" | "public" | "unavailable" | "error">("loading");
@@ -92,25 +102,38 @@ function HostResponseCard({ response, request }: { response: HostResponse; reque
         <>
           <p>Linked listing: <Link href={`/listings/${encodeURIComponent(response.listingId)}`}>Review listing details</Link></p>
           {response.responseStatus === "accepted" ? (
-            <p role="status">A booking inquiry has been created. It is not approved and does not reserve dates.
-              {response.bookingId && <> <Link href={`/account/messages?bookingId=${encodeURIComponent(response.bookingId)}`}>Message the host</Link></>}
+            <p role="status">
+              {request.status === "closed" && request.closureReason === "booking_approved"
+                ? "The host approved this booking inquiry. Your request is closed."
+                : "Booking inquiry sent. It is awaiting the host's confirmation and does not reserve dates yet."}
+              {response.bookingId && <> <Link href={`/account/messages?bookingId=${encodeURIComponent(response.bookingId)}`}>Message the host</Link> · <Link href="/account#my-trips">View in My Trips</Link></>}
             </p>
+          ) : response.responseStatus === "declined" ? (
+            <p role="status">The host declined the booking inquiry for this offer. This offer cannot be selected again; your other responses remain available.</p>
+          ) : response.responseStatus === "withdrawn" ? (
+            <p role="status">You cancelled the booking inquiry for this offer. This offer cannot be selected again.</p>
           ) : (
             <>
               <p><Link href={`/account/messages?responseId=${encodeURIComponent(response.id)}`}>Message the host privately</Link></p>
-              <form onSubmit={acceptResponse}>
-                <p>Accept this offer to send a booking inquiry. The host must still approve it.</p>
-                <div className={styles.bookingFields}>
-                  <label>Arrival<input type="date" value={checkIn} onChange={(event) => setCheckIn(event.target.value)} required /></label>
-                  <label>Departure<input type="date" value={checkOut} onChange={(event) => setCheckOut(event.target.value)} required /></label>
-                  <label>Guests<input type="number" min="1" max="30" value={guestCount} onChange={(event) => setGuestCount(Number(event.target.value))} /></label>
-                  <label>Pets<input type="number" min="0" max="10" value={petCount} onChange={(event) => setPetCount(Number(event.target.value))} /></label>
-                  <label>Additional vehicles<input type="number" min="0" max="10" value={additionalVehicleCount} onChange={(event) => setAdditionalVehicleCount(Number(event.target.value))} /></label>
-                </div>
-                <button className={styles.primary} type="submit" disabled={accepting}>
-                  {accepting ? "Sending inquiry..." : "Accept offer and send inquiry"}
-                </button>
-              </form>
+              {request.status === "pending_confirmation" ? (
+                <p role="status">Another offer is awaiting host confirmation. You can select this offer only if that inquiry is declined or you cancel it from My Trips.</p>
+              ) : request.status === "closed" ? (
+                <p role="status">This request is closed, so offers can no longer be converted into booking inquiries.</p>
+              ) : (
+                <form onSubmit={acceptResponse}>
+                  <p>Accept this offer to send a booking inquiry. The host must still approve it.</p>
+                  <div className={styles.bookingFields}>
+                    <label>Arrival<input type="date" value={checkIn} onChange={(event) => setCheckIn(event.target.value)} required /></label>
+                    <label>Departure<input type="date" value={checkOut} onChange={(event) => setCheckOut(event.target.value)} required /></label>
+                    <label>Guests<input type="number" min="1" max="30" value={guestCount} onChange={(event) => setGuestCount(Number(event.target.value))} /></label>
+                    <label>Pets<input type="number" min="0" max="10" value={petCount} onChange={(event) => setPetCount(Number(event.target.value))} /></label>
+                    <label>Additional vehicles<input type="number" min="0" max="10" value={additionalVehicleCount} onChange={(event) => setAdditionalVehicleCount(Number(event.target.value))} /></label>
+                  </div>
+                  <button className={styles.primary} type="submit" disabled={accepting}>
+                    {accepting ? "Sending inquiry..." : "Accept offer and send inquiry"}
+                  </button>
+                </form>
+              )}
             </>
           )}
         </>
@@ -140,7 +163,8 @@ function ResponsePanel({ uid, request }: { uid: string; request: MyRequest }) {
     <h2>Responses to your request</h2>
     <h3>{request.title} · {request.location}</h3><p className={styles.muted}>{request.dates}</p>
     <p className={styles.notice}>Responses are offers to discuss a stay, not confirmed reservations.</p>
-    {request.status === "closed" && <p className={styles.notice}>This request is closed. Hosts cannot submit new responses; existing responses remain available here.</p>}
+    {request.status === "pending_confirmation" && <p className={styles.notice} role="status">You accepted a host&apos;s offer. That booking inquiry is awaiting the host&apos;s confirmation; hosts cannot submit new responses while it is pending. If the host declines, this request reopens automatically. To change your mind, cancel the pending inquiry from <Link href="/account#my-trips">My Trips</Link>.</p>}
+    {request.status === "closed" && <p className={styles.notice}>{spotRequestClosureLabel(request.closureReason)}{request.closureReason ? " Hosts cannot submit new responses; existing responses remain available here." : ""}</p>}
     {state.loading ? <p role="status">Loading host responses...</p> : state.error ? <div role="alert"><p>{state.error}</p><button className={styles.outline} onClick={() => setAttempt((value) => value + 1)}>Retry responses</button></div> :
       <><p className={styles.muted}>{state.items.length} host {state.items.length === 1 ? "response" : "responses"}</p>
         {state.items.length ? state.items.map((response) => <HostResponseCard key={response.id} response={response} request={request} />) : <div className={styles.empty}><h3>No responses yet</h3><p>Hosts have not responded to this request yet.</p></div>}</>}
@@ -151,7 +175,7 @@ function RequestWorkspace({ uid }: { uid: string }) {
   const params = useSearchParams();
   const requestId = params.get("requestId") || "";
   const { items, loading, error, retry } = useMyRequests(uid);
-  const [filter, setFilter] = useState("All");
+  const [filter, setFilter] = useState<RequestFilter>("All");
   const [search, setSearch] = useState("");
   const [countState, setCountState] = useState<{ key: string; counts: Record<string, number>; error: boolean }>({ key: "", counts: {}, error: false });
   const [countAttempt, setCountAttempt] = useState(0);
@@ -193,7 +217,7 @@ function RequestWorkspace({ uid }: { uid: string }) {
   useEffect(() => {
     if (requestId && window.matchMedia("(max-width: 760px)").matches) panelRef.current?.focus();
   }, [requestId]);
-  const visible = items.filter((item) => (filter === "All" || item.status === filter.toLowerCase()) && item.location.toLowerCase().includes(search.toLowerCase()));
+  const visible = items.filter((item) => (filter === "All" || item.status === REQUEST_FILTERS[filter]) && item.location.toLowerCase().includes(search.toLowerCase()));
 
   async function closeRequest(request: MyRequest) {
     if (!window.confirm("Close this request? Hosts will no longer be able to submit responses. Existing responses will remain in your account.")) return;
@@ -216,7 +240,7 @@ function RequestWorkspace({ uid }: { uid: string }) {
       <section className={styles.list} aria-labelledby="requests-heading">
         <div className={styles.toolbar}><h2 id="requests-heading">Your requests</h2><button type="button" className={styles.outline} onClick={() => { retry(); setCountAttempt((value) => value + 1); }}>Refresh</button></div>
         <div className={styles.toolbar}>
-          <div className={styles.filters} aria-label="Filter requests">{["All", "Open", "Draft", "Closed"].map((value) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{value === "Draft" ? "Drafts" : value}{!loading && !error && <span> {value === "All" ? items.length : items.filter((item) => item.status === value.toLowerCase()).length}</span>}</button>)}</div>
+          <div className={styles.filters} aria-label="Filter requests">{(["All", ...Object.keys(REQUEST_FILTERS)] as RequestFilter[]).map((value) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{value}{!loading && !error && <span> {value === "All" ? items.length : items.filter((item) => item.status === REQUEST_FILTERS[value]).length}</span>}</button>)}</div>
           <label className={styles.search}><span className={styles.srOnly}>Search by location</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by location" /></label>
         </div>
         {loading ? <p role="status">Loading your requests...</p> : error ? <div role="alert"><p>{error}</p><button className={styles.outline} onClick={retry}>Retry requests</button></div> :
@@ -224,7 +248,7 @@ function RequestWorkspace({ uid }: { uid: string }) {
             !visible.length ? <p>No requests match this filter and location.</p> :
               <ul className={styles.requestList}>{visible.map((item) => <li key={item.id} className={`${styles.requestCard} ${selected?.id === item.id ? styles.selected : ""}`}>
                 <Link className={styles.selectRequest} href={`/account/requests?requestId=${encodeURIComponent(item.id)}`} aria-current={selected?.id === item.id ? "true" : undefined} scroll={false}>
-                  <div className={styles.cardTitle}><h3>{item.title} · {item.location}</h3><span className={item.status === "draft" ? styles.draft : styles.badge}>{item.status === "unknown" ? "Status unknown" : item.status}</span></div>
+                  <div className={styles.cardTitle}><h3>{item.title} · {item.location}</h3><span className={item.status === "draft" ? styles.draft : styles.badge}>{spotRequestStatusLabel(item.status)}</span></div>
                   <p>{item.dates}</p><p>{item.rigSummary}</p>
                   <p>{item.status === "draft" ? "Finish your draft before hosts can see it." : counts[item.id] !== undefined ? `${counts[item.id]} host ${counts[item.id] === 1 ? "response" : "responses"}` : countError ? "Response count unavailable" : "Loading response count..."}</p>
                   {selected?.id === item.id && <span className={styles.selectionLabel}>Selected</span>}

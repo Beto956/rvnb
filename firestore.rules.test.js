@@ -2049,6 +2049,48 @@ test("clients cannot publish requests or write private contact details", async (
   await assertFails(updateDoc(doc(dbAsGuest(), "spotRequests/request-1"), { requesterId: users.other.uid }));
 });
 
+test("FD-001: pending-confirmation projections are requester-visible, hidden from hosts, and still server-only", async () => {
+  const pending = publicRequest("pending", {
+    status: "pending_confirmation",
+    acceptedResponseId: "pending__host-1",
+    bookingId: "spot-abc",
+    pendingConfirmationAt: new Date(),
+  });
+  await seed("spotRequestPublic/pending", pending);
+  await seed("spotRequests/pending", sourceRequestFromPublic(pending));
+  await seed("spotRequestPublic/reopened", publicRequest("reopened", { reopenedAt: new Date() }));
+  await seed("spotRequestPublic/approved", publicRequest("approved", {
+    status: "closed", closureReason: "booking_approved", acceptedResponseId: "approved__host-1", bookingId: "spot-def",
+  }));
+  await seed("spotRequestPublic/pending-missing-link", publicRequest("pending-missing-link", { status: "pending_confirmation" }));
+
+  await assertSucceeds(getDoc(doc(dbAsGuest(), "spotRequestPublic/pending")));
+  await assertFails(getDoc(doc(dbAsHost(), "spotRequestPublic/pending")));
+  await assertFails(getDoc(doc(dbAsOther(), "spotRequestPublic/pending")));
+  const openBoard = await assertSucceeds(getDocs(query(collection(dbAsHost(), "spotRequestPublic"),
+    where("publicVersion", "==", 2), where("status", "==", "open"), where("isFinalized", "==", true))));
+  assert.deepEqual(openBoard.docs.map((entry) => entry.id).sort(), ["reopened"]);
+  await assertFails(getDocs(query(collection(dbAsHost(), "spotRequestPublic"),
+    where("publicVersion", "==", 2), where("status", "==", "pending_confirmation"), where("isFinalized", "==", true))));
+  await assertSucceeds(getDoc(doc(dbAsHost(), "spotRequestPublic/reopened")));
+  await assertSucceeds(getDoc(doc(dbAsGuest(), "spotRequestPublic/approved")));
+  await assertFails(getDoc(doc(dbAsHost(), "spotRequestPublic/approved")));
+  await assertFails(getDoc(doc(dbAsGuest(), "spotRequestPublic/pending-missing-link")), "pending without its booking link is not a safe shape");
+
+  for (const update of [
+    { status: "open" },
+    { status: "closed", closedAt: serverTimestamp() },
+    { acceptedResponseId: "pending__host-2" },
+  ]) {
+    await assertFails(updateDoc(doc(dbAsGuest(), "spotRequestPublic/pending"), update));
+    await assertFails(updateDoc(doc(dbAsGuest(), "spotRequests/pending"), update));
+    await assertFails(updateDoc(doc(dbAsHost(), "spotRequestPublic/pending"), update));
+  }
+  await assertFails(setDoc(doc(dbAsHost(), "hostOpportunities/pending__host-2"), {
+    requestId: "pending", hostId: users.host.uid, requesterId: users.guest.uid,
+  }));
+});
+
 test("hosts can query safe public projections, while source requests stay private", async () => {
   await seed("spotRequestPublic/open", publicRequest("open"));
   await seed("spotRequestPublic/closed-finalized", publicRequest("closed-finalized", { status: "closed" }));

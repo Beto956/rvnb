@@ -13,6 +13,7 @@ async function createNotification(transaction, db, notification) {
   if (!existing.exists) {
     transaction.create(notificationRef, {
       recipientId: notification.recipientId,
+      ...(notification.recipientRole ? { recipientRole: notification.recipientRole } : {}),
       actorId: notification.actorId,
       eventId: notification.eventId,
       type: notification.type,

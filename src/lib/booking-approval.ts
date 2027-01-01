@@ -10,8 +10,10 @@ type OperationCode =
   | "invalid-state"
   | "unknown";
 
+export type SpotRequestOutcome = "reopened" | "closed_expired" | "closed_abandoned" | null;
+
 export type BookingOperationResult =
-  | { ok: true; bookingId: string }
+  | { ok: true; bookingId: string; requestOutcome: SpotRequestOutcome }
   | { ok: false; code: OperationCode; message: string };
 
 export class BookingOperationError extends Error {
@@ -29,20 +31,31 @@ export async function declineBooking(bookingId: string): Promise<BookingOperatio
   return callBookingFunction("declineBooking", bookingId);
 }
 
+export type CancelBookingOptions = {
+  reason?: string;
+  // FD-001: required when cancelling a pending inquiry created from a Request a Spot offer.
+  reopenRequest?: boolean;
+};
+
 export async function cancelBooking(
   bookingId: string,
-  reason = ""
+  options: string | CancelBookingOptions = "",
 ): Promise<BookingOperationResult> {
-  if (reason.trim().length > 500) {
+  const normalized = typeof options === "string" ? { reason: options } : options;
+  const reason = (normalized.reason ?? "").trim();
+  if (reason.length > 500) {
     return { ok: false, code: "invalid-data", message: "The cancellation note must be 500 characters or fewer." };
   }
-  return callBookingFunction("cancelBooking", bookingId, { reason: reason.trim() });
+  return callBookingFunction("cancelBooking", bookingId, {
+    reason,
+    ...(typeof normalized.reopenRequest === "boolean" ? { reopenRequest: normalized.reopenRequest } : {}),
+  });
 }
 
 async function callBookingFunction(
   name: "approveBooking" | "declineBooking" | "cancelBooking",
   bookingId: string,
-  extra: { reason?: string } = {},
+  extra: { reason?: string; reopenRequest?: boolean } = {},
 ): Promise<BookingOperationResult> {
   if (!auth.currentUser) {
     return { ok: false, code: "unauthenticated", message: "Please sign in again." };
@@ -51,9 +64,18 @@ async function callBookingFunction(
     return { ok: false, code: "invalid-data", message: "This booking has no valid ID." };
   }
   try {
-    const callable = httpsCallable<{ bookingId: string; reason?: string }, { bookingId: string }>(functions, name);
-    await callable({ bookingId: bookingId.trim(), ...extra });
-    return { ok: true, bookingId: bookingId.trim() };
+    const callable = httpsCallable<
+      { bookingId: string; reason?: string; reopenRequest?: boolean },
+      { bookingId: string; requestOutcome?: unknown }
+    >(functions, name);
+    const response = await callable({ bookingId: bookingId.trim(), ...extra });
+    const outcome = response.data?.requestOutcome;
+    return {
+      ok: true,
+      bookingId: bookingId.trim(),
+      requestOutcome: outcome === "reopened" || outcome === "closed_expired" || outcome === "closed_abandoned"
+        ? outcome : null,
+    };
   } catch (error) {
     return toOperationFailure(error);
   }

@@ -9,10 +9,14 @@ import {
   limit,
   orderBy,
   query,
-  where,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
+import {
+  CONVERSATION_PAGE_SIZE,
+  loadConversationPage,
+  type ConversationSummary,
+} from "@/lib/conversation-list";
 import {
   getOrCreateConversation,
   getOrCreateSpotConversation,
@@ -23,17 +27,7 @@ import {
 import AuthNav from "../../components/authnav";
 import styles from "./page.module.css";
 
-type Conversation = {
-  id: string;
-  contextType: "booking" | "spot_response";
-  bookingId: string;
-  requestId: string;
-  listingId: string;
-  guestId: string;
-  hostId: string;
-  lastMessageText: string;
-  unreadCounts: Record<string, number>;
-};
+type Conversation = ConversationSummary;
 
 type Message = {
   id: string;
@@ -58,6 +52,8 @@ function AccountMessagesContent() {
   const { user, loading } = useAuth();
   const currentUid = user?.uid || "";
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [hasMoreConversations, setHasMoreConversations] = useState(false);
+  const [conversationPageSize, setConversationPageSize] = useState(CONVERSATION_PAGE_SIZE);
   const [listOwnerUid, setListOwnerUid] = useState("");
   const [conversationsState, setConversationsState] = useState<"loading" | "ready" | "error">("loading");
   const [conversationError, setConversationError] = useState("");
@@ -99,28 +95,12 @@ function AccountMessagesContent() {
       listOwnerUidRef.current = currentUid;
       setListOwnerUid("");
       setConversations([]);
+      setHasMoreConversations(false);
     }
-    Promise.all([
-      getDocs(query(collection(db, "conversations"), where("guestId", "==", currentUid), limit(50))),
-      getDocs(query(collection(db, "conversations"), where("hostId", "==", currentUid), limit(50))),
-    ]).then(([guestSnapshot, hostSnapshot]) => {
+    loadConversationPage(db, currentUid, conversationPageSize).then((page) => {
       if (active) {
-        const byId = new Map([...guestSnapshot.docs, ...hostSnapshot.docs].map((entry) => {
-          const data = entry.data();
-          return [entry.id, {
-            id: entry.id,
-            contextType: data.contextType === "spot_response" ? "spot_response" : "booking",
-            bookingId: typeof data.bookingId === "string" ? data.bookingId : "",
-            requestId: typeof data.requestId === "string" ? data.requestId : "",
-            listingId: typeof data.listingId === "string" ? data.listingId : "",
-            guestId: typeof data.guestId === "string" ? data.guestId : "",
-            hostId: typeof data.hostId === "string" ? data.hostId : "",
-            lastMessageText: typeof data.lastMessageText === "string" ? data.lastMessageText : "",
-            unreadCounts: data.unreadCounts && typeof data.unreadCounts === "object" ? data.unreadCounts : {},
-            lastMessageAt: timestampValue(data.lastMessageAt),
-          } satisfies Conversation & { lastMessageAt: number }];
-        }));
-        setConversations([...byId.values()].sort((left, right) => right.lastMessageAt - left.lastMessageAt));
+        setConversations(page.items);
+        setHasMoreConversations(page.hasMore);
         setListOwnerUid(currentUid);
         setConversationsState("ready");
       }
@@ -132,7 +112,7 @@ function AccountMessagesContent() {
       }
     });
     return () => { active = false; };
-  }, [currentUid, loading, listAttempt]);
+  }, [currentUid, loading, listAttempt, conversationPageSize]);
 
   useEffect(() => {
     if ((!bookingId && !responseId) || loading || !user) return;
@@ -272,6 +252,11 @@ function AccountMessagesContent() {
                     {unread > 0 && <span className={styles.unread}>{unread} unread</span>}
                   </Link>;
                 })}
+          {conversationsState === "ready" && hasMoreConversations && (
+            <button type="button" onClick={() => setConversationPageSize((value) => value + CONVERSATION_PAGE_SIZE)}>
+              Load older conversations
+            </button>
+          )}
         </aside>
         <section className={styles.thread} aria-label="Selected conversation" aria-live="polite">
           {!selectedId ? <div className={styles.empty}><h2>Select a conversation</h2><p>Marketplace messages are available to participants in an eligible booking or Request a Spot response.</p></div> :

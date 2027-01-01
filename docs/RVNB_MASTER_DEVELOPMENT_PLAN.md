@@ -2,7 +2,7 @@
 
 **Document status:** Authoritative master plan. Future development sessions must reference and update this document.
 **Created:** 2026-12-03 (Phase 1 session)
-**Last updated:** 2026-12-05 (trusted listing writer implementation and local retest handoff)
+**Last updated:** 2026-12-24 (Phase 2 Remediation Package 01: FD-001/FD-002/FD-003 implemented locally; see §29)
 **Supersedes:** `docs/RVNB_COMPREHENSIVE_E2E_VERIFICATION.md` and `docs/RVNB_LOGIC_AUDIT_VERIFIED.md` (both dated 2026-08-15; preserved as historical records — see "Historical documentation" below).
 
 ---
@@ -1902,3 +1902,191 @@ Local Functions regression evidence includes 30/30 MD-01, 33/33 MD-02,
 305/305 security denials, MD-A/MD-B and real edit-payload coverage.
 Recovery: `C:\Users\Betin\.copilot\session-state\9f3b8441-d57b-457c-b957-4e458be81d3f\files\rvnb-targeted-trusted-writer-corrections-20261206.zip`;
 the adjacent `.sha256` sidecar records the verified archive digest.
+
+## 29. Phase 2 Remediation Package 01 — founder-approved decisions FD-001 to FD-003 (2026-12-24)
+
+This dated addendum records the first founder-authorized remediation package
+after the 2026-12-24 repository baseline verification and cross-audit
+reconciliation. Starting baseline: `phase-2/core-marketplace` at
+`cd63f3c3413d2ca71d02fcd58394b562a9f2df6e` (clean, synchronized with
+`origin`). All changes below are **local and uncommitted** at the time of
+writing; no commit, push, merge, deployment, index deployment, production
+access, Maps request, dependency change, or Phase 3 work occurred. Grok's
+historical acceptance results and all prior addenda are preserved unchanged.
+Phase 2 is **not** declared formally accepted by this addendum.
+
+### FD-001 — Request a Spot lifecycle (CLAUDE-06)
+
+**Approved behavior.** Selecting a host's offer creates a *pending booking
+inquiry* and does not fulfil the request. The request enters an explicit
+pending-confirmation state, blocks simultaneous acceptance of another offer,
+closes only when the host approves, reopens when the host declines and the
+requested dates are still valid, and—when the traveler cancels—follows the
+traveler's explicit choice to reopen or close. Explicitly closed or abandoned
+requests can never be converted again.
+
+**State model.** `spotRequests`/`spotRequestPublic.status` gains
+`pending_confirmation` alongside `draft`/`open`/`closed`. New projection
+fields: `acceptedResponseId`, `bookingId`, `pendingConfirmationAt`,
+`reopenedAt`, `closureReason` (`booking_approved` | `dates_expired` |
+`requester_abandoned`). `hostOpportunities.responseStatus` gains `declined`
+and `withdrawn` (in addition to `accepted`); a converted offer keeps its
+`bookingId` for history and can never be selected again.
+
+**Trusted transitions (`functions/inventory.js`).**
+- `acceptSpotResponse`: requires `open`; writes `pending_confirmation` to both
+  projections atomically; a second acceptance fails `failed-precondition`
+  ("Another host's offer is awaiting confirmation"); identical retry is
+  idempotent; closed requests fail ("closed and can no longer be converted").
+- `approveBooking`: closes both projections with
+  `closureReason: "booking_approved"` and preserves `acceptedResponseId`/`bookingId`.
+- `declineBooking`: reopens both projections (clearing the accepted link,
+  stamping `reopenedAt`) when the request's `endDate`/`startDate` has not
+  passed in the listing's property time zone; otherwise closes with
+  `closureReason: "dates_expired"`. Marks the response `declined`, keeps the
+  declined booking and `bookingEvents`, and tailors the traveler's
+  `booking_declined` notification. Returns `requestOutcome`.
+- `cancelBooking` (traveler, pending converted inquiry): requires a boolean
+  `reopenRequest`; a missing choice fails `failed-precondition` and changes
+  nothing. `true` → reopen (or `dates_expired` close if dates passed);
+  `false` → close with `closureReason: "requester_abandoned"`. Marks the
+  response `withdrawn`. Returns `requestOutcome`. Approved-stay cancellation
+  and host behaviour are unchanged.
+- `closeSpotRequest` still accepts only `open`; a pending request is resolved
+  through its inquiry, never closed around it.
+
+**Rules (`firestore.rules`).** `safeSpotRequestPublic` accepts the new status
+and fields; `pending_confirmation` must carry both `acceptedResponseId` and
+`bookingId`; `closedAt` is required only when `closed`. Host `get`/`list` of
+public projections remain `status == 'open'` only, so a pending request is not
+advertised to other hosts; the requester and owner retain full visibility. No
+client write path changed (all remain denied).
+
+**Client.** `request-spot-contract.ts` adds `spotRequestStatusLabel()`
+("Open to hosts", "Awaiting host confirmation", "Closed") and closure labels;
+My Requests shows the pending notice, an "Awaiting confirmation" filter,
+per-offer states (awaiting / declined / withdrawn / approved), and disables
+conversion while pending or closed; the host respond page explains a pending
+request; My Trips offers **"Cancel and reopen request"** / **"Cancel and close
+request"** for a pending converted inquiry (plain "Cancel" for direct
+inquiries); `booking-approval.ts#cancelBooking` passes `reopenRequest` and
+returns `requestOutcome`. Public board, indexes, and messaging rules are
+unchanged.
+
+### FD-002 — Listing type compatibility revalidation (CLAUDE-27)
+
+**Approved behavior.** A pending inquiry cannot be approved if the listing's
+current accommodation type is incompatible with the type recorded on the
+inquiry.
+
+**Implementation.** `approveBooking` calls `assertBookingTypeCompatible`
+before any read of inventory or private arrival data and before any write:
+`booking.listingType` must equal the listing's current `listingType`; for
+legacy inquiries that only recorded `bookingType` (`RV` / `LAND` /
+`RV_PROVIDED`) it must match the category implied by the current type. The
+error is `failed-precondition` with a human-readable message naming both
+types and advising the host to decline. The booking document, price snapshot,
+inventory days, `bookingEvents`, and `bookingPrivate` are untouched on
+rejection; decline remains available; unchanged listings approve normally and
+keep the inquiry-time price snapshot. No new restrictions on pricing, pets,
+guest capacity, or other fields were introduced.
+
+### FD-003 — Messaging and notification reliability (CLAUDE-05/08/18)
+
+**Part A — routing.** New `src/lib/notification-routes.ts` is the single
+mapping used by `NotificationCenter`. Functions now stamp `recipientRole`
+(`host` | `traveler` | `account`) on every notification. Destinations:
+`new_message` → `/account/messages?conversationId=…`; `spot_response` →
+`/account/requests?requestId=…`; `booking_requested` →
+`/host#booking-requests`; `booking_approved`/`booking_declined` →
+`/account#my-trips`; `booking_cancelled` → by `recipientRole` (host → host
+dashboard, otherwise My Trips); `account_*` → `/account`. The retired
+`/messages` route and the `type === "message"` mismatch are gone; a unit test
+scans `functions/*.js` so every emitted type must be mapped to an existing
+page.
+
+**Part B — closure.** `functions/messaging.js` resolves the governing booking
+of a Request a Spot thread from the trusted response record
+(`hostOpportunities/{responseId}.bookingId`, retained through
+`accepted`/`declined`/`withdrawn`) instead of the conversation's cached
+`bookingId`; `getOrCreateSpotConversation` back-fills `bookingId` on existing
+threads once an offer converts. Threads created before or after acceptance,
+and direct booking threads, all reject new messages after the booking is
+declined or cancelled; historical messages remain readable to participants;
+unrelated active threads are unaffected.
+
+**Part C — recent conversations.** New `src/lib/conversation-list.ts` queries
+`conversations` per role with `orderBy("lastMessageAt","desc")` *before*
+`limit(50)`, merges/de-duplicates deterministically, and exposes a
+"Load older conversations" control (page size +50). Two composite indexes are
+declared in `firestore.indexes.json` (`guestId+lastMessageAt desc`,
+`hostId+lastMessageAt desc`); **they are not deployed**. Conversation
+authorization is unchanged.
+
+### Regression coverage added
+
+- `functions/functions-emulator.test.js` (+8): FD-001 concurrent acceptance
+  / approval closure; decline reopen + other-offer preservation +
+  notification; decline after expired dates; traveler cancel with/without
+  reopen and missing choice; explicitly closed request and pending-request
+  host visibility; FD-002 type-change rejection, no reservation/disclosure,
+  decline path, unchanged approval, price-snapshot preservation, legacy
+  `bookingType`; FD-003B pre-/post-acceptance thread closure, history
+  retention, unrelated threads; FD-003C 55-conversation ordering for both
+  roles, authorization unchanged, index declarations.
+- `firestore.rules.test.js` (+1): pending-confirmation projection shape and
+  visibility.
+- `notification-routes.test.js` (new, 4), `conversation-list.test.js`
+  (new, 3), `booking-cancellation-ui.test.js` (+1). `package.json#test:unit`
+  lists the two new files.
+
+### Local verification
+
+Run twice: first on the laptop's Node v24.13.1, then (2026-12-24 evening,
+founder-authorized) on an isolated, checksum-verified portable Node
+**v22.24.0** (`node-v22.24.0-win-x64.zip` from `https://nodejs.org/dist/`,
+SHA-256 `4263b6f7…e3366` matched `SHASUMS256.txt`; extracted outside the
+repository, system Node and PATH unchanged). The Functions emulator reported
+`Using node@22 from host` on the Node 22 run. Both runs produced identical
+totals.
+
+| Command | Result (identical on Node 24.13.1 and Node 22.24.0) |
+|---|---|
+| `npm run test:unit` | 139 tests: 136 passed, 0 failed, 3 emulator-only skips; exit 0 |
+| `npm run test:rules` | 108 tests: 105 passed, 0 failed, 3 superseded skips; exit 0; no expression-limit output |
+| `npm run test:functions` | 49 passed, 0 failed; exit 0 |
+| `npm run test:emulator` | 39 passed; exit 0 |
+| `npm run test:auth` | 1 passed; exit 0 |
+| `npm run test:rules:storage` | 8 passed; exit 0 |
+| `npm run test:demo` | 8 passed; exit 0 |
+| `npm run test:regression` (Node 22.24.0, single chained run) | exit 0 |
+| `npx tsc --noEmit` | passed |
+| `npm run lint` | 0 errors, 25 warnings (unchanged baseline) |
+| `npm run build` (synthetic `demo-rvnb-build` config, Maps/geocoding keys blank) | passed |
+| `git diff --check` | passed |
+
+Aggregate across suites: 346 passed, 0 failed, 6 intentional skips. No
+production project, live Maps, or deployment was touched.
+
+### Outstanding limitations and independent verification required
+
+- Node 22 runtime parity for this package was verified on 2026-12-24 with
+  the isolated Node v22.24.0 run above; the production Firebase runtime
+  itself remains unverified.
+- A converted offer cannot be re-selected after decline/withdrawal and the
+  same host cannot submit a second response to the same request (both IDs are
+  deterministic). Documented behaviour; founder may revisit later.
+- Request date validity uses the linked listing's `propertyTimeZone` (UTC
+  fallback) and the request's `endDate` (or `startDate`); `flexibleDates`
+  does not extend validity.
+- Other hosts' pre-booking threads on the same request remain blocked while
+  another offer is pending (pre-existing rule, unchanged).
+- **Founder clarification requested, not implemented:** host-initiated
+  cancellation of an *approved* reservation that originated from a Request a
+  Spot leaves the request `closed` (`booking_approved`). Whether it should
+  reopen is a business decision the package explicitly deferred.
+- Browser walkthroughs for the new My Trips / My Requests states and the
+  conversation "Load older" control were not performed in this session.
+- Grok must independently retest FD-001/FD-002/FD-003 against the
+  synchronized SHA once the founder authorizes commit and push; nothing here
+  re-rates any original criterion.

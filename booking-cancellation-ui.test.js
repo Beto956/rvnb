@@ -133,6 +133,39 @@ test("traveler can invoke cancellation for pending and approved trips only", () 
   assert.equal(findButtons(tree).some((button) => button.props.children === "Cancel" && button.props.disabled), false);
 });
 
+test("FD-001: a pending inquiry created from a Request a Spot offers explicit reopen and close choices", () => {
+  const harness = renderHarness("src/app/account/components/AccountTripsPanel.tsx", {
+    "../accountUtils": {},
+    "./BookingAccessInstructions": () => null,
+  });
+  const calls = [];
+  const props = {
+    loading: false,
+    error: "",
+    trips: [{ ...trip("spot-1", "pending"), requestId: "request-9" }, trip("direct-1", "pending")],
+    cancellingId: "",
+    actionMessage: "",
+    onCancel: (id, options) => calls.push([id, options]),
+  };
+  let tree = harness.render(props);
+  const pendingTab = findButtons(tree).find((button) => String(button.props.children).startsWith("Pending"));
+  pendingTab.props.onClick();
+  tree = harness.render(props);
+  const reopen = findButtons(tree).find((button) => button.props.children === "Cancel and reopen request");
+  const close = findButtons(tree).find((button) => button.props.children === "Cancel and close request");
+  const plain = findButtons(tree).filter((button) => button.props.children === "Cancel");
+  assert.ok(reopen && close, "request-linked inquiries expose both choices");
+  assert.equal(plain.length, 1, "direct inquiries keep the single cancel action");
+  reopen.props.onClick();
+  close.props.onClick();
+  plain[0].props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["spot-1", { reopenRequest: true }],
+    ["spot-1", { reopenRequest: false }],
+    ["direct-1", null],
+  ]);
+});
+
 test("host can cancel approved stays but not pending inquiries from the cancellation action", () => {
   const harness = renderHarness("src/app/components/HostBookingRequestsPanel.tsx");
   const cancelledIds = [];

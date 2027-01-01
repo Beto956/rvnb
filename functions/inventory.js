@@ -18,6 +18,14 @@ const MAX_BLOCK_DATES = 90;
 const MAX_RELEVANT_LEGACY_BOOKINGS = 500;
 const BOOKING_INQUIRY_RATE_LIMIT_COUNT = 10;
 const BOOKING_INQUIRY_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const ACCOMMODATION_LISTING_TYPES = ["host_rv", "mobile_home", "cabin"];
+const LISTING_TYPE_LABELS = {
+  rv_space: "RV space",
+  land_space: "Land space",
+  host_rv: "Host-provided RV",
+  mobile_home: "Mobile home",
+  cabin: "Cabin",
+};
 
 class InventoryError extends Error {
   constructor(code, message) {
@@ -125,6 +133,134 @@ function recordBookingTransition(transaction, db, {
     ...(reasonCode ? { reasonCode } : {}),
     createdAt: FieldValue.serverTimestamp(),
   });
+}
+
+function listingTypeLabel(type) {
+  return LISTING_TYPE_LABELS[type] || (typeof type === "string" && type ? type : "legacy listing");
+}
+
+function expectedBookingTypeFor(listingType) {
+  if (listingType === "land_space") return "LAND";
+  if (ACCOMMODATION_LISTING_TYPES.includes(listingType)) return "RV_PROVIDED";
+  if (listingType === "rv_space") return "RV";
+  return null;
+}
+
+// FD-002: the inquiry snapshot must still describe what the listing offers today.
+function assertBookingTypeCompatible(booking, listing) {
+  const currentType = listing.listingType;
+  const recordedType = booking.listingType;
+  if (typeof recordedType === "string" && recordedType !== currentType) {
+    throw new InventoryError(
+      "failed-precondition",
+      `This inquiry was made for "${listingTypeLabel(recordedType)}", but the listing is now "`
+      + `${listingTypeLabel(currentType)}". Decline it so the traveler can request the current listing.`
+    );
+  }
+  const expectedBookingType = expectedBookingTypeFor(currentType);
+  if (typeof booking.bookingType === "string" && expectedBookingType
+    && booking.bookingType !== expectedBookingType) {
+    throw new InventoryError(
+      "failed-precondition",
+      `This inquiry was made for a different accommodation type than the listing now offers `
+      + `(${listingTypeLabel(currentType)}). Decline it so the traveler can request the current listing.`
+    );
+  }
+}
+
+// FD-001: a request can reopen only while its requested dates have not passed.
+function spotRequestDatesRemainValid(request, timeZone, timestamp) {
+  const today = localDateAt(timestamp, isTimeZone(timeZone) ? timeZone : "UTC");
+  const endDate = isDate(request.endDate) ? request.endDate : null;
+  const startDate = isDate(request.startDate) ? request.startDate : null;
+  const boundary = endDate || startDate;
+  return boundary === null || boundary >= today;
+}
+
+function bookingLinkedSpotRequestIds(booking) {
+  const requestId = booking.requestId;
+  const responseId = booking.responseId;
+  if (typeof requestId !== "string" || !requestId || requestId.includes("/")
+    || typeof responseId !== "string" || !responseId || responseId.includes("/")) {
+    return null;
+  }
+  return { requestId, responseId };
+}
+
+// Reads the Request a Spot records behind a converted booking. Returns null when the booking
+// is not a conversion or the request is not awaiting confirmation of this exact response.
+async function readPendingSpotRequest(db, transaction, booking) {
+  const ids = bookingLinkedSpotRequestIds(booking);
+  if (!ids) return null;
+  const requestRef = db.collection("spotRequests").doc(ids.requestId);
+  const publicRef = db.collection("spotRequestPublic").doc(ids.requestId);
+  const responseRef = db.collection("hostOpportunities").doc(ids.responseId);
+  const [requestSnap, publicSnap, responseSnap] = await Promise.all([
+    transaction.get(requestRef),
+    transaction.get(publicRef),
+    transaction.get(responseRef),
+  ]);
+  if (!requestSnap.exists) return null;
+  const source = requestSnap.data();
+  if (source.status !== "pending_confirmation" || source.acceptedResponseId !== ids.responseId) {
+    return null;
+  }
+  return {
+    ...ids,
+    requestRef,
+    publicRef,
+    responseRef,
+    source,
+    publicExists: publicSnap.exists,
+    responseExists: responseSnap.exists,
+  };
+}
+
+function spotRequestProjectionRefs(linked) {
+  return linked.publicExists ? [linked.requestRef, linked.publicRef] : [linked.requestRef];
+}
+
+function closeSpotRequestAfterApproval(transaction, linked, stamp) {
+  for (const ref of spotRequestProjectionRefs(linked)) {
+    transaction.update(ref, {
+      status: "closed",
+      closureReason: "booking_approved",
+      closedAt: stamp,
+      updatedAt: stamp,
+    });
+  }
+}
+
+// Decides what happens to the request before any write, so callers can read first and write later.
+function spotRequestReleaseOutcome(linked, { timeZone, reopen }) {
+  if (!reopen) return "closed_abandoned";
+  return spotRequestDatesRemainValid(linked.source, timeZone, Date.now()) ? "reopened" : "closed_expired";
+}
+
+function applySpotRequestRelease(transaction, linked, { stamp, responseStatus, outcome, abandonReason }) {
+  const update = outcome === "reopened"
+    ? {
+      status: "open",
+      acceptedResponseId: FieldValue.delete(),
+      bookingId: FieldValue.delete(),
+      pendingConfirmationAt: FieldValue.delete(),
+      reopenedAt: stamp,
+      updatedAt: stamp,
+    }
+    : {
+      status: "closed",
+      closureReason: outcome === "closed_expired" ? "dates_expired" : abandonReason,
+      closedAt: stamp,
+      updatedAt: stamp,
+    };
+  for (const ref of spotRequestProjectionRefs(linked)) transaction.update(ref, update);
+  if (linked.responseExists) {
+    transaction.update(linked.responseRef, {
+      responseStatus,
+      [`${responseStatus}At`]: stamp,
+      updatedAt: stamp,
+    });
+  }
 }
 
 function priceSnapshot(rate, unit) {
@@ -629,6 +765,7 @@ async function createBookingInquiry(db, auth, data) {
 
     await createNotification(transaction, db, {
       recipientId: hostId,
+      recipientRole: "host",
       actorId: uid,
       eventId: `booking-requested:${bookingId}`,
       type: "booking_requested",
@@ -739,28 +876,42 @@ async function acceptSpotResponse(db, auth, data) {
     const hostId = string(response.hostId, 150, "Response host");
     if (source.requesterId !== uid || published.requesterId !== uid
       || response.requesterId !== uid || response.requestId !== requestId
-      || responseId !== `${requestId}__${hostId}` || hostId === uid || response.listingId === undefined
-      || response.responseStatus === "declined") {
+      || responseId !== `${requestId}__${hostId}` || hostId === uid || response.listingId === undefined) {
       throw new InventoryError("permission-denied", "You cannot accept this host response.");
     }
     if (source.isFinalized !== true || published.isFinalized !== true
       || source.status !== published.status
-      || !["open", "closed"].includes(source.status)
-      || !["open", "closed"].includes(published.status)) {
+      || !["open", "pending_confirmation", "closed"].includes(source.status)) {
       throw new InventoryError("failed-precondition", "This request is not available for response acceptance.");
     }
-    if (source.acceptedResponseId && source.acceptedResponseId !== responseId) {
-      throw new InventoryError("failed-precondition", "Another response has already been accepted for this request.");
-    }
-    if (response.responseStatus === "accepted" && response.bookingId === bookingId) {
+    // Idempotent retry of the acceptance that is already awaiting host confirmation.
+    if (response.responseStatus === "accepted" && response.bookingId === bookingId
+      && source.acceptedResponseId === responseId) {
       const existing = await transaction.get(bookingRef);
       if (existing.exists) {
         duplicate = true;
         return;
       }
     }
-    if (response.responseStatus === "accepted" || source.acceptedResponseId) {
-      throw new InventoryError("already-exists", "This response has already been accepted.");
+    if (source.status === "closed") {
+      throw new InventoryError(
+        "failed-precondition",
+        "This request is closed and can no longer be converted into a booking inquiry."
+      );
+    }
+    if (source.status === "pending_confirmation" || source.acceptedResponseId) {
+      throw new InventoryError(
+        "failed-precondition",
+        source.acceptedResponseId === responseId
+          ? "This response is already awaiting host confirmation."
+          : "Another host's offer is awaiting confirmation. Wait for that decision or cancel the pending inquiry first."
+      );
+    }
+    if (response.responseStatus !== undefined && response.responseStatus !== "new") {
+      throw new InventoryError(
+        "failed-precondition",
+        "This host response was already used for a booking inquiry and cannot be selected again."
+      );
     }
 
     const listingRef = db.collection("listings").doc(validDocumentId(response.listingId, "Listing ID"));
@@ -831,6 +982,7 @@ async function acceptSpotResponse(db, auth, data) {
 
     await createNotification(transaction, db, {
       recipientId: hostId,
+      recipientRole: "host",
       actorId: uid,
       eventId: `spot-booking-requested:${bookingId}`,
       type: "booking_requested",
@@ -898,20 +1050,16 @@ async function acceptSpotResponse(db, auth, data) {
       bookingId,
       updatedAt: fieldValue.serverTimestamp(),
     });
-    transaction.update(requestRef, {
-      status: "closed",
+    // FD-001: the request waits for the host's decision instead of closing immediately.
+    const pendingConfirmation = {
+      status: "pending_confirmation",
       acceptedResponseId: responseId,
       bookingId,
-      closedAt: fieldValue.serverTimestamp(),
+      pendingConfirmationAt: fieldValue.serverTimestamp(),
       updatedAt: fieldValue.serverTimestamp(),
-    });
-    transaction.update(publicRef, {
-      status: "closed",
-      acceptedResponseId: responseId,
-      bookingId,
-      closedAt: fieldValue.serverTimestamp(),
-      updatedAt: fieldValue.serverTimestamp(),
-    });
+    };
+    transaction.update(requestRef, pendingConfirmation);
+    transaction.update(publicRef, pendingConfirmation);
   });
   return { bookingId, duplicate };
 }
@@ -947,6 +1095,8 @@ async function approveBooking(db, auth, data) {
     if (typeof guestId !== "string" || !guestId || guestId === uid) {
       throw new InventoryError("failed-precondition", "The booking has invalid traveler information.");
     }
+    assertBookingTypeCompatible(booking, listing);
+    const linkedRequest = await readPendingSpotRequest(db, transaction, booking);
     const listingPrivateRef = db.collection("listingPrivate").doc(listingId);
     const listingPrivateSnap = await transaction.get(listingPrivateRef);
     let accessInstructions = "";
@@ -1041,6 +1191,7 @@ async function approveBooking(db, auth, data) {
 
     await createNotification(transaction, db, {
       recipientId: guestId,
+      recipientRole: "traveler",
       actorId: uid,
       eventId: `booking-approved:${bookingId}`,
       type: "booking_approved",
@@ -1100,6 +1251,7 @@ async function approveBooking(db, auth, data) {
         { merge: false }
       );
     });
+    if (linkedRequest) closeSpotRequestAfterApproval(transaction, linkedRequest, stamp);
     assignedResourceId = selected.id;
   });
   return { bookingId, listingId, resourceId: assignedResourceId, duplicate };
@@ -1109,7 +1261,9 @@ async function declineBooking(db, auth, data) {
   const uid = assertVerifiedActor(auth);
   const bookingId = validDocumentId(data?.bookingId, "Booking ID");
   const bookingRef = db.collection("bookings").doc(bookingId);
+  let requestOutcome = null;
   await db.runTransaction(async (transaction) => {
+    requestOutcome = null;
     const bookingSnap = await transaction.get(bookingRef);
     if (!bookingSnap.exists) throw new InventoryError("not-found", "This booking no longer exists.");
     const booking = bookingSnap.data();
@@ -1129,18 +1283,35 @@ async function declineBooking(db, auth, data) {
     if (booking.status !== "pending" && booking.status !== "requested") {
       throw new InventoryError("failed-precondition", "Only pending inquiries can be declined.");
     }
+    const linkedRequest = await readPendingSpotRequest(db, transaction, booking);
+    const stamp = FieldValue.serverTimestamp();
+    if (linkedRequest) {
+      requestOutcome = spotRequestReleaseOutcome(linkedRequest, { timeZone: listing.propertyTimeZone, reopen: true });
+    }
     await createNotification(transaction, db, {
       recipientId: guestId,
+      recipientRole: "traveler",
       actorId: uid,
       eventId: `booking-declined:${bookingId}`,
       type: "booking_declined",
       entityId: bookingId,
       title: "Booking request declined",
-      body: "A host declined your requested dates.",
+      body: requestOutcome === "reopened"
+        ? "A host declined your requested dates. Your Request a Spot is open to hosts again and your other responses are still available."
+        : requestOutcome === "closed_expired"
+          ? "A host declined your requested dates. Your Request a Spot dates have passed, so that request is now closed."
+          : "A host declined your requested dates.",
     });
+    if (linkedRequest) {
+      applySpotRequestRelease(transaction, linkedRequest, {
+        stamp,
+        responseStatus: "declined",
+        outcome: requestOutcome,
+      });
+    }
     transaction.update(bookingRef, {
       status: "declined",
-      declinedAt: FieldValue.serverTimestamp(),
+      declinedAt: stamp,
       hostId,
       guestId,
     });
@@ -1155,7 +1326,7 @@ async function declineBooking(db, auth, data) {
     });
     transaction.delete(db.collection("bookingPrivate").doc(bookingId));
   });
-  return { bookingId };
+  return { bookingId, requestOutcome };
 }
 
 async function cancelBooking(db, auth, data) {
@@ -1163,9 +1334,16 @@ async function cancelBooking(db, auth, data) {
   const bookingId = string(data?.bookingId, 150, "Booking ID");
   const reason = typeof data?.reason === "string" ? data.reason.trim() : "";
   if (reason.length > 500) throw new InventoryError("invalid-argument", "Cancellation notes may not exceed 500 characters.");
+  const reopenRequest = data?.reopenRequest;
+  if (reopenRequest !== undefined && typeof reopenRequest !== "boolean") {
+    throw new InventoryError("invalid-argument", "Choose whether to reopen or close your Request a Spot.");
+  }
   const bookingRef = db.collection("bookings").doc(bookingId);
   let duplicate = false;
+  let requestOutcome = null;
   await db.runTransaction(async (transaction) => {
+    duplicate = false;
+    requestOutcome = null;
     const bookingSnap = await transaction.get(bookingRef);
     if (!bookingSnap.exists) throw new InventoryError("not-found", "This booking no longer exists.");
     const booking = bookingSnap.data();
@@ -1193,6 +1371,16 @@ async function cancelBooking(db, auth, data) {
     }
     if ((status === "pending" || status === "requested") && uid !== guestId) {
       throw new InventoryError("failed-precondition", "Hosts should decline pending inquiries instead of cancelling them.");
+    }
+    // FD-001: a traveler withdrawing a converted inquiry decides the request's fate explicitly.
+    const linkedRequest = status === "pending" || status === "requested"
+      ? await readPendingSpotRequest(db, transaction, booking)
+      : null;
+    if (linkedRequest && typeof reopenRequest !== "boolean") {
+      throw new InventoryError(
+        "failed-precondition",
+        "Choose whether to reopen your Request a Spot for other hosts or close it before cancelling this inquiry."
+      );
     }
     const timeZone = isTimeZone(booking.cancellationTimeZone)
       ? booking.cancellationTimeZone
@@ -1236,6 +1424,7 @@ async function cancelBooking(db, auth, data) {
 
     await createNotification(transaction, db, {
       recipientId: uid === guestId ? hostId : guestId,
+      recipientRole: uid === guestId ? "host" : "traveler",
       actorId: uid,
       eventId: `booking-cancelled:${bookingId}`,
       type: "booking_cancelled",
@@ -1246,6 +1435,15 @@ async function cancelBooking(db, auth, data) {
         : "A host cancelled an approved stay.",
     });
     const stamp = FieldValue.serverTimestamp();
+    if (linkedRequest) {
+      requestOutcome = spotRequestReleaseOutcome(linkedRequest, { timeZone, reopen: reopenRequest === true });
+      applySpotRequestRelease(transaction, linkedRequest, {
+        stamp,
+        responseStatus: "withdrawn",
+        outcome: requestOutcome,
+        abandonReason: "requester_abandoned",
+      });
+    }
     transaction.update(bookingRef, {
       status: "cancelled",
       cancelledBy: uid,
@@ -1296,7 +1494,7 @@ async function cancelBooking(db, auth, data) {
       }
     }
   });
-  return { bookingId, duplicate };
+  return { bookingId, duplicate, requestOutcome };
 }
 
 async function setListingDayMeta(db, auth, data) {
@@ -1411,4 +1609,5 @@ module.exports = {
   isTimeZone,
   localDateAt,
   setListingDayMeta,
+  spotRequestDatesRemainValid,
 };

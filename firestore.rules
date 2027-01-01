@@ -353,12 +353,14 @@ service cloud.firestore {
       return data.get('requestId', null) is string
         && data.get('requesterId', null) is string
         && data.get('publicVersion', null) == 2
-        && data.get('status', null) in ['open', 'closed']
+        && data.get('status', null) in ['open', 'pending_confirmation', 'closed']
         && data.get('isFinalized', null) == true
         && data.get('createdAt', null) is timestamp
         && data.get('updatedAt', null) is timestamp
         && data.get('finalizedAt', null) is timestamp
-        && (data.get('status', null) == 'open' || data.get('closedAt', null) is timestamp)
+        && (data.get('status', null) != 'closed' || data.get('closedAt', null) is timestamp)
+        && (data.get('status', null) != 'pending_confirmation'
+          || (data.get('acceptedResponseId', null) is string && data.get('bookingId', null) is string))
         && data.keys().hasOnly([
           'requestId', 'requesterId', 'publicVersion', 'status', 'isFinalized',
           'createdAt', 'updatedAt', 'finalizedAt', 'closedAt', 'requestType', 'locationText',
@@ -366,7 +368,8 @@ service cloud.firestore {
           'teamName', 'teamLocation', 'representativeRole', 'workersCount', 'rigsCount',
           'spotsNeeded', 'separateSpotsNeeded', 'singleCoordinator', 'stayDurationType',
           'primaryRv', 'moreThanOneRv', 'additionalRvs',
-          'hookupsNeeded', 'budgetMax', 'budgetPeriod', 'rvDetails', 'note'
+          'hookupsNeeded', 'budgetMax', 'budgetPeriod', 'rvDetails', 'note',
+          'acceptedResponseId', 'bookingId', 'pendingConfirmationAt', 'reopenedAt', 'closureReason'
         ]);
     }
 

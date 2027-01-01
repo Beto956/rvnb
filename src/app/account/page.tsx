@@ -56,6 +56,7 @@ type BookingDoc = {
   hostId?: string;
   guestId?: string;
   listingId?: string;
+  requestId?: unknown;
   listingTitle?: string;
   city?: string;
   state?: string;
@@ -467,6 +468,7 @@ export default function AccountPage() {
           id: b.id,
           bookingStatus: typeof b.status === "string" ? b.status : "",
           listingId: b.listingId,
+          requestId: typeof b.requestId === "string" ? b.requestId : "",
           listingTitle: title,
           destination,
           checkInLabel: formatYmdLabel(b.checkIn),
@@ -595,12 +597,18 @@ export default function AccountPage() {
       .map((e) => ({ id: e.id, text: e.text, dateLabel: new Date(e.ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) }));
   }, [myListings, myTripsRaw, hostedBookingsRaw]);
 
-  async function handleCancelTrip(bookingId: string) {
-    if (!window.confirm("Cancel this booking inquiry or approved stay? The record will remain in your history. No payment or refund will be processed.")) return;
+  async function handleCancelTrip(bookingId: string, options: { reopenRequest?: boolean } = {}) {
+    const linkedToRequest = typeof options.reopenRequest === "boolean";
+    const prompt = linkedToRequest
+      ? options.reopenRequest
+        ? "Cancel this booking inquiry and reopen your Request a Spot so other hosts can respond? No payment or refund will be processed."
+        : "Cancel this booking inquiry and close your Request a Spot? Hosts will no longer be able to respond to it. No payment or refund will be processed."
+      : "Cancel this booking inquiry or approved stay? The record will remain in your history. No payment or refund will be processed.";
+    if (!window.confirm(prompt)) return;
     setCancellingBookingId(bookingId);
     setBookingActionMessage("");
     try {
-      const result = await cancelBooking(bookingId);
+      const result = await cancelBooking(bookingId, linkedToRequest ? { reopenRequest: options.reopenRequest } : {});
       if (!result.ok) {
         setBookingActionMessage(result.message);
         return;
@@ -608,7 +616,13 @@ export default function AccountPage() {
       setMyTripsRaw((previous) => previous.map((booking) =>
         booking.id === bookingId ? { ...booking, status: "cancelled" } : booking
       ));
-      setBookingActionMessage("Booking cancelled. No payment or refund was processed.");
+      setBookingActionMessage(!linkedToRequest
+        ? "Booking cancelled. No payment or refund was processed."
+        : result.requestOutcome === "reopened"
+          ? "Booking inquiry cancelled. Your Request a Spot is open to hosts again."
+          : result.requestOutcome === "closed_expired"
+            ? "Booking inquiry cancelled. The requested dates have passed, so the request was closed instead of reopened."
+            : "Booking inquiry cancelled and your Request a Spot is closed.");
     } catch (error) {
       console.error("[RVNB] traveler cancellation action failed", error);
       setBookingActionMessage("The cancellation could not be completed. Please refresh and try again.");

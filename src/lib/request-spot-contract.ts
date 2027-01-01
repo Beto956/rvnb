@@ -1,4 +1,4 @@
-export type SpotRequestStatus = "draft" | "open" | "closed" | "unknown";
+export type SpotRequestStatus = "draft" | "open" | "pending_confirmation" | "closed" | "unknown";
 
 export type SpotRequestOwnership = {
   requesterId?: string;
@@ -14,9 +14,32 @@ export function normalizeSpotRequestStatus(
 
   if (value === "draft") return "draft";
   if (value === "open") return "open";
+  if (value === "pending_confirmation") return "pending_confirmation";
   if (value === "closed") return "closed";
   if (!value && isFinalized === true) return "open";
   return "unknown";
+}
+
+export function spotRequestStatusLabel(status: SpotRequestStatus): string {
+  if (status === "draft") return "Draft";
+  if (status === "open") return "Open to hosts";
+  if (status === "pending_confirmation") return "Awaiting host confirmation";
+  if (status === "closed") return "Closed";
+  return "Status unknown";
+}
+
+export type SpotRequestClosureReason =
+  | "booking_approved"
+  | "dates_expired"
+  | "requester_abandoned"
+  | "requester_closed"
+  | "";
+
+export function spotRequestClosureLabel(reason: SpotRequestClosureReason): string {
+  if (reason === "booking_approved") return "Closed because a host approved your booking inquiry.";
+  if (reason === "dates_expired") return "Closed because the requested dates passed before a host confirmed.";
+  if (reason === "requester_abandoned") return "Closed when you cancelled the pending booking inquiry.";
+  return "This request is closed. Hosts cannot submit new responses; existing responses remain available here.";
 }
 
 export function isFinalizedOpenRequest(request: SpotRequestOwnership): boolean {

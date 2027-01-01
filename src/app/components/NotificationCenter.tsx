@@ -18,12 +18,14 @@ import { httpsCallable } from "firebase/functions";
 import Link from "next/link";
 import { useAuth } from "@/lib/auth-context";
 import { db, functions } from "@/lib/firebase";
+import { notificationHref } from "@/lib/notification-routes";
 import styles from "./NotificationCenter.module.css";
 
 type NotificationItem = {
   id: string;
   type: string;
   entityId: string;
+  recipientRole?: string | null;
   title: string;
   body: string;
   readAt: Timestamp | null;
@@ -37,14 +39,6 @@ type NotificationFeed = {
   isLoading: boolean;
   error: string;
 };
-
-function notificationHref(type: string, entityId: string): string {
-  if (type.startsWith("booking_")) return "/account/requests";
-  if (type === "spot_response") return "/account/requests";
-  if (type === "message") return `/messages?conversationId=${encodeURIComponent(entityId)}`;
-  if (type.startsWith("account_")) return "/account";
-  return "/account";
-}
 
 export default function NotificationCenter() {
   const { user, loading } = useAuth();
@@ -174,7 +168,7 @@ export default function NotificationCenter() {
           <ul className={styles.list}>
             {visibleFeed.items.map((item) => (
               <li key={item.id} className={item.readAt ? styles.read : styles.unread}>
-                <Link href={notificationHref(item.type, item.entityId)} className={styles.itemLink}>
+                <Link href={notificationHref(item)} className={styles.itemLink}>
                   <strong>{item.title}</strong>
                   <span>{item.body}</span>
                 </Link>

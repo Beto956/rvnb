@@ -20,7 +20,7 @@ const {
   signInWithEmailAndPassword,
   signOut,
 } = require("firebase/auth");
-const { doc, getDoc, setDoc, Timestamp } = require("firebase/firestore");
+const { doc, getDoc, setDoc, updateDoc, Timestamp } = require("firebase/firestore");
 const { connectStorageEmulator, getDownloadURL, getStorage, ref, uploadBytes, deleteObject } = require("firebase/storage");
 const { connectFunctionsEmulator, getFunctions, httpsCallable } = require("firebase/functions");
 const inventoryCore = require("./inventory");
@@ -398,6 +398,12 @@ async function read(path) {
     value = snapshot.exists() ? snapshot.data() : undefined;
   });
   return value;
+}
+
+async function patch(path, data) {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), path), data);
+  });
 }
 
 function listingWritePayload(type = "rv_space", overrides = {}) {
@@ -2231,7 +2237,7 @@ test("linked responses enforce host role, requester separation, schema, and dupl
   );
 });
 
-test("accepted linked response atomically creates a pending booking inquiry and closes both projections", async () => {
+test("accepted linked response atomically creates a pending booking inquiry and holds both projections for confirmation", async () => {
   const now = Timestamp.now();
   const request = {
     ...draftRequest(),
@@ -2296,15 +2302,397 @@ test("accepted linked response atomically creates a pending booking inquiry and 
   assert.equal(pendingEvent.actorId, users.traveler.uid);
   assert.equal(pendingEvent.status, "pending");
   assert.equal((await read(`hostOpportunities/${responseId}`)).responseStatus, "accepted");
-  assert.equal((await read("spotRequests/convert-1")).status, "closed");
-  assert.equal((await read("spotRequestPublic/convert-1")).status, "closed");
+  assert.equal((await read("spotRequests/convert-1")).status, "pending_confirmation");
+  assert.equal((await read("spotRequestPublic/convert-1")).status, "pending_confirmation");
   assert.equal((await read("spotRequests/convert-1")).bookingId, first.data.bookingId);
+  assert.equal((await read("spotRequestPublic/convert-1")).acceptedResponseId, responseId);
+  assert.equal((await read("spotRequestPublic/convert-1")).closedAt, undefined);
   await signIn(users.host);
   const bookingNotificationId = notificationIdFor(
     users.host.uid,
     `spot-booking-requested:${first.data.bookingId}`
   );
   assert.equal((await read(`notifications/${bookingNotificationId}`)).type, "booking_requested");
+  assert.equal((await read(`notifications/${bookingNotificationId}`)).recipientRole, "host");
+});
+
+// FD-001 fixtures: one request, two linked host offers, both listings able to be approved.
+async function seedConvertibleRequest(requestId, { startDate = "2099-01-10", endDate = "2099-01-12", status = "open" } = {}) {
+  const now = Timestamp.now();
+  const request = { ...draftRequest(), startDate, endDate, status, isFinalized: true, finalizedAt: now };
+  await seed(`spotRequests/${requestId}`, request);
+  await seed(`spotRequestPublic/${requestId}`, { ...request, requestId, publicVersion: 2 });
+  const listings = [[`${requestId}-host-space`, users.host], [`${requestId}-other-space`, users.other]];
+  for (const [listingId, host] of listings) {
+    await seed(`listings/${listingId}`, {
+      hostId: host.uid,
+      title: "Convertible listing",
+      listingType: "rv_space",
+      price: 85,
+      pricingType: "Night",
+      petsAllowed: true,
+      availabilityMode: "confirmed_inventory",
+      propertyTimeZone: "America/Chicago",
+    });
+    await seed(`listingInventory/${listingId}-unit`, {
+      listingId,
+      hostId: host.uid,
+      label: "Unit A",
+      kind: "unit",
+      capacity: 1,
+      active: true,
+      createdAt: now,
+    });
+    await seed(`listingPrivate/${listingId}`, { hostId: host.uid, accessInstructions: "Gate code 1234" });
+    await seed(`hostOpportunities/${requestId}__${host.uid}`, {
+      requestId,
+      requesterId: users.traveler.uid,
+      hostId: host.uid,
+      listingId,
+      submissionType: "respond_to_request",
+      sourceType: "host_opportunity",
+      status: "new",
+    });
+  }
+  return {
+    hostResponseId: `${requestId}__${users.host.uid}`,
+    otherResponseId: `${requestId}__${users.other.uid}`,
+    accept: (responseId, overrides = {}) => httpsCallable(functions, "acceptSpotResponse")({
+      requestId,
+      responseId,
+      checkIn: startDate,
+      checkOut: endDate,
+      guestCount: 2,
+      ...overrides,
+    }),
+  };
+}
+
+async function assertProjectionsMatch(requestId, expected) {
+  const source = await read(`spotRequests/${requestId}`);
+  const published = await read(`spotRequestPublic/${requestId}`);
+  for (const [field, value] of Object.entries(expected)) {
+    assert.equal(source[field], value, `source.${field}`);
+    assert.equal(published[field], value, `public.${field}`);
+  }
+  assert.equal(source.acceptedResponseId, published.acceptedResponseId, "acceptedResponseId stays in sync");
+  assert.equal(source.bookingId, published.bookingId, "bookingId stays in sync");
+}
+
+test("FD-001: host approval closes the confirmed request and a competing acceptance cannot create a second booking", async () => {
+  const requestId = "fd1-approve";
+  const { hostResponseId, otherResponseId, accept } = await seedConvertibleRequest(requestId);
+  await signIn(users.traveler);
+  const [first, second] = await Promise.allSettled([accept(hostResponseId), accept(otherResponseId)]);
+  const fulfilled = [first, second].filter((result) => result.status === "fulfilled");
+  const rejected = [first, second].filter((result) => result.status === "rejected");
+  assert.equal(fulfilled.length, 1, "exactly one competing acceptance wins");
+  assert.equal(rejected.length, 1);
+  assert.equal(rejected[0].reason.code, "functions/failed-precondition");
+  const bookingId = fulfilled[0].value.data.bookingId;
+  const winner = (await read(`spotRequests/${requestId}`)).acceptedResponseId;
+  const loser = winner === hostResponseId ? otherResponseId : hostResponseId;
+  await assertProjectionsMatch(requestId, { status: "pending_confirmation", bookingId });
+  assert.equal((await read(`hostOpportunities/${loser}`)).responseStatus, undefined, "the other offer is untouched");
+  assert.equal(await read(`bookings/spot-${createHash("sha256").update(`${requestId}:${loser}`).digest("hex").slice(0, 40)}`), undefined);
+
+  await assert.rejects(() => accept(loser), (error) => error.code === "functions/failed-precondition"
+    && /awaiting confirmation/.test(error.message));
+  assert.equal((await accept(winner)).data.duplicate, true, "retrying the winning acceptance is idempotent");
+
+  const winningHost = winner === hostResponseId ? users.host : users.other;
+  await signIn(winningHost);
+  await httpsCallable(functions, "approveBooking")({ bookingId });
+  const booking = await read(`bookings/${bookingId}`);
+  assert.equal(booking.status, "approved");
+  assert.equal(booking.requestId, requestId);
+  assert.equal(booking.responseId, winner);
+  await assertProjectionsMatch(requestId, {
+    status: "closed",
+    closureReason: "booking_approved",
+    acceptedResponseId: winner,
+    bookingId,
+  });
+  assert.ok((await read(`spotRequestPublic/${requestId}`)).closedAt instanceof Timestamp);
+  assert.equal((await read(`hostOpportunities/${winner}`)).responseStatus, "accepted", "accepted response relationship is preserved");
+  assert.equal((await read(`hostOpportunities/${loser}`)).responseStatus, undefined, "other response history is preserved");
+  assert.ok(await read(`bookingPrivate/${bookingId}`), "approval still discloses arrival details");
+
+  await signIn(users.traveler);
+  await assert.rejects(() => accept(loser), (error) => error.code === "functions/failed-precondition"
+    && /closed/.test(error.message), "a closed request cannot convert another offer");
+});
+
+test("FD-001: host decline reopens an eligible request, preserves other offers, and notifies the traveler", async () => {
+  const requestId = "fd1-decline";
+  const { hostResponseId, otherResponseId, accept } = await seedConvertibleRequest(requestId);
+  await signIn(users.traveler);
+  const { bookingId } = (await accept(hostResponseId)).data;
+  await assertProjectionsMatch(requestId, { status: "pending_confirmation" });
+
+  await signIn(users.host);
+  const decline = await httpsCallable(functions, "declineBooking")({ bookingId });
+  assert.equal(decline.data.requestOutcome, "reopened");
+  await assertProjectionsMatch(requestId, { status: "open", acceptedResponseId: undefined, bookingId: undefined });
+  assert.ok((await read(`spotRequestPublic/${requestId}`)).reopenedAt instanceof Timestamp);
+  assert.equal((await read(`spotRequestPublic/${requestId}`)).closedAt, undefined);
+  assert.equal((await read(`bookings/${bookingId}`)).status, "declined", "declined booking history is preserved");
+  assert.equal((await read(`bookings/${bookingId}`)).requestId, requestId);
+  assert.ok(await read(`bookingEvents/${bookingEventId(bookingId, "declined")}`));
+  const declinedResponse = await read(`hostOpportunities/${hostResponseId}`);
+  assert.equal(declinedResponse.responseStatus, "declined");
+  assert.equal(declinedResponse.bookingId, bookingId, "declined response keeps its booking link");
+  assert.equal((await read(`hostOpportunities/${otherResponseId}`)).responseStatus, undefined, "other offer stays eligible");
+  const notification = await read(`notifications/${notificationIdFor(users.traveler.uid, `booking-declined:${bookingId}`)}`);
+  assert.equal(notification.type, "booking_declined");
+  assert.equal(notification.recipientRole, "traveler");
+  assert.match(notification.body, /open to hosts again/);
+
+  // Hosts can see the reopened request on the public board again.
+  await testEnv.authenticatedContext(users.host.uid, { email_verified: true }).firestore()
+    .collection("spotRequestPublic").doc(requestId).get();
+
+  await signIn(users.traveler);
+  await assert.rejects(() => accept(hostResponseId), (error) => error.code === "functions/failed-precondition"
+    && /cannot be selected again/.test(error.message), "the declined offer is stale");
+  const next = await accept(otherResponseId);
+  assert.notEqual(next.data.bookingId, bookingId);
+  assert.equal((await read(`bookings/${next.data.bookingId}`)).status, "pending");
+  await assertProjectionsMatch(requestId, { status: "pending_confirmation", acceptedResponseId: otherResponseId, bookingId: next.data.bookingId });
+  assert.equal((await read(`bookings/${bookingId}`)).status, "declined", "earlier booking is untouched by the new acceptance");
+});
+
+test("FD-001: a decline after the requested dates have passed closes the request instead of reopening it", async () => {
+  const requestId = "fd1-expired";
+  const { hostResponseId, accept } = await seedConvertibleRequest(requestId, { startDate: "2099-02-01", endDate: "2099-02-03" });
+  await signIn(users.traveler);
+  const { bookingId } = (await accept(hostResponseId)).data;
+  await patch(`spotRequests/${requestId}`, { startDate: "2020-01-01", endDate: "2020-01-03" });
+  await patch(`spotRequestPublic/${requestId}`, { startDate: "2020-01-01", endDate: "2020-01-03" });
+
+  await signIn(users.host);
+  const decline = await httpsCallable(functions, "declineBooking")({ bookingId });
+  assert.equal(decline.data.requestOutcome, "closed_expired");
+  await assertProjectionsMatch(requestId, { status: "closed", closureReason: "dates_expired", acceptedResponseId: hostResponseId, bookingId });
+  assert.ok((await read(`spotRequests/${requestId}`)).closedAt instanceof Timestamp);
+  const notification = await read(`notifications/${notificationIdFor(users.traveler.uid, `booking-declined:${bookingId}`)}`);
+  assert.match(notification.body, /dates have passed/);
+  assert.equal(inventoryCore.spotRequestDatesRemainValid({ endDate: "2020-01-03" }, "UTC", Date.now()), false);
+  assert.equal(inventoryCore.spotRequestDatesRemainValid({ startDate: "2099-01-01" }, "UTC", Date.now()), true);
+  assert.equal(inventoryCore.spotRequestDatesRemainValid({}, "UTC", Date.now()), true);
+});
+
+test("FD-001: traveler cancellation honours an explicit reopen or close choice and never reopens silently", async () => {
+  const requestId = "fd1-withdraw";
+  const { hostResponseId, otherResponseId, accept } = await seedConvertibleRequest(requestId);
+  await signIn(users.traveler);
+  const cancel = httpsCallable(functions, "cancelBooking");
+  let { bookingId } = (await accept(hostResponseId)).data;
+
+  await assert.rejects(() => cancel({ bookingId }), (error) => error.code === "functions/failed-precondition"
+    && /reopen/.test(error.message), "a converted inquiry requires an explicit choice");
+  await assert.rejects(() => cancel({ bookingId, reopenRequest: "yes" }), (error) => error.code === "functions/invalid-argument");
+  assert.equal((await read(`bookings/${bookingId}`)).status, "pending", "nothing changed while the choice was missing");
+  await assertProjectionsMatch(requestId, { status: "pending_confirmation" });
+
+  const reopened = await cancel({ bookingId, reopenRequest: true });
+  assert.equal(reopened.data.requestOutcome, "reopened");
+  assert.equal((await read(`bookings/${bookingId}`)).status, "cancelled");
+  assert.equal((await read(`bookings/${bookingId}`)).cancelledBy, users.traveler.uid);
+  assert.ok(await read(`bookingEvents/${bookingEventId(bookingId, "cancelled")}`), "cancellation history is preserved");
+  assert.equal((await read(`hostOpportunities/${hostResponseId}`)).responseStatus, "withdrawn");
+  await assertProjectionsMatch(requestId, { status: "open", acceptedResponseId: undefined, bookingId: undefined });
+  const hostNotification = await read(`notifications/${notificationIdFor(users.host.uid, `booking-cancelled:${bookingId}`)}`);
+  assert.equal(hostNotification.recipientRole, "host");
+
+  ({ bookingId } = (await accept(otherResponseId)).data);
+  const abandoned = await cancel({ bookingId, reopenRequest: false });
+  assert.equal(abandoned.data.requestOutcome, "closed_abandoned");
+  await assertProjectionsMatch(requestId, { status: "closed", closureReason: "requester_abandoned" });
+  assert.equal((await read(`bookings/${bookingId}`)).status, "cancelled");
+  assert.equal((await cancel({ bookingId, reopenRequest: false })).data.duplicate, true, "repeat cancellation is idempotent");
+
+  const third = `${requestId}__third-host`;
+  await seed(`listings/${requestId}-third`, { hostId: "third-host", listingType: "rv_space", price: 50, pricingType: "Night" });
+  await seed(`hostOpportunities/${third}`, {
+    requestId, requesterId: users.traveler.uid, hostId: "third-host", listingId: `${requestId}-third`,
+    submissionType: "respond_to_request", sourceType: "host_opportunity", status: "new",
+  });
+  await assert.rejects(() => accept(third), (error) => error.code === "functions/failed-precondition"
+    && /closed/.test(error.message), "an abandoned request cannot be converted");
+});
+
+test("FD-001: an explicitly closed request cannot be converted, and hosts cannot respond while confirmation is pending", async () => {
+  const requestId = "fd1-closed";
+  const { hostResponseId, otherResponseId, accept } = await seedConvertibleRequest(requestId);
+  await signIn(users.traveler);
+  await httpsCallable(functions, "closeSpotRequest")({ requestId });
+  await assert.rejects(() => accept(hostResponseId), (error) => error.code === "functions/failed-precondition"
+    && /closed/.test(error.message));
+  assert.equal(await read(`bookings/spot-${createHash("sha256").update(`${requestId}:${hostResponseId}`).digest("hex").slice(0, 40)}`), undefined);
+
+  const pendingId = "fd1-pending-visibility";
+  const pending = await seedConvertibleRequest(pendingId);
+  await pending.accept(pending.hostResponseId);
+  await assert.rejects(() => httpsCallable(functions, "closeSpotRequest")({ requestId: pendingId }),
+    (error) => error.code === "functions/failed-precondition", "a pending request is closed through the inquiry, not directly");
+  const hostDb = testEnv.authenticatedContext(users.other.uid, { email_verified: true }).firestore();
+  await seed(`users/${users.other.uid}`, { role: "host" });
+  const openBoard = await hostDb.collection("spotRequestPublic")
+    .where("publicVersion", "==", 2).where("status", "==", "open").where("isFinalized", "==", true).get();
+  assert.ok(!openBoard.docs.some((entry) => entry.id === pendingId), "pending requests are not advertised as open");
+  await assert.rejects(() => hostDb.collection("spotRequestPublic").doc(pendingId).get(), /permission|PERMISSION/i);
+  await signIn(users.other);
+  await assert.rejects(
+    () => httpsCallable(functions, "submitLinkedSpotResponse")({ requestId: pendingId, response: linkedResponse({ listingId: `${pendingId}-other-space` }) }),
+    (error) => error.code === "functions/failed-precondition",
+  );
+  const travelerDb = testEnv.authenticatedContext(users.traveler.uid, { email_verified: true }).firestore();
+  const ownView = await travelerDb.collection("spotRequestPublic").doc(pendingId).get();
+  assert.equal(ownView.data().status, "pending_confirmation", "the requester keeps full visibility of the pending projection");
+  assert.equal((await read(`hostOpportunities/${otherResponseId}`)).responseStatus, undefined, "the second offer is preserved while confirmation is pending");
+});
+
+test("FD-002: approval is rejected when the listing type no longer matches the inquiry, without reserving or disclosing anything", async () => {
+  const listingId = "fd2-listing";
+  await configureInventory(listingId, [{ resourceId: "fd2-unit", kind: "unit", label: "Unit", capacity: 1 }]);
+  await patch(`listings/${listingId}`, { listingType: "rv_space", price: 100, pricingType: "Night" });
+  await seed(`listingPrivate/${listingId}`, { hostId: users.host.uid, accessInstructions: "Behind the barn", exactLat: 31.99, exactLng: -102.07 });
+  const create = httpsCallable(functions, "createBookingInquiry");
+  await signIn(users.traveler);
+  const inquiry = (checkIn, checkOut, bookingId) => create({
+    bookingId, listingId, checkIn, checkOut, bookingType: "RV", listingType: "rv_space",
+  });
+  await inquiry("2099-05-01", "2099-05-03", "fd2-stale");
+  await inquiry("2099-05-10", "2099-05-12", "fd2-fresh");
+  const snapshotBefore = (await read("bookings/fd2-stale")).priceSnapshot;
+
+  // The host converts the pad into a cabin while the first inquiry is still pending.
+  await patch(`listings/${listingId}`, {
+    listingType: "cabin", price: 400,
+    accommodation: { maxGuests: 4, bedrooms: 1, sleepingAreas: 1, beds: { single: 0, double: 1 } },
+  });
+  await signIn(users.host);
+  const approve = httpsCallable(functions, "approveBooking");
+  await assert.rejects(() => approve({ bookingId: "fd2-stale" }), (error) =>
+    error.code === "functions/failed-precondition" && /RV space/.test(error.message) && /Cabin/.test(error.message));
+  const stale = await read("bookings/fd2-stale");
+  assert.equal(stale.status, "pending");
+  assert.deepEqual(stale.priceSnapshot, snapshotBefore, "the original snapshot is preserved");
+  assert.equal(stale.listingType, "rv_space");
+  assert.equal(await read("inventoryDays/fd2-unit__2099-05-01"), undefined, "no inventory was reserved");
+  assert.equal(await read("bookingPrivate/fd2-stale"), undefined, "no private arrival disclosure");
+  assert.equal(await read(`bookingEvents/${bookingEventId("fd2-stale", "approved")}`), undefined);
+
+  await assert.rejects(() => approve({ bookingId: "fd2-fresh" }), (error) => error.code === "functions/failed-precondition");
+  await signIn(users.traveler);
+  await assert.rejects(() => approve({ bookingId: "fd2-stale" }), (error) => error.code === "functions/permission-denied");
+
+  await signIn(users.host);
+  await httpsCallable(functions, "declineBooking")({ bookingId: "fd2-stale" });
+  assert.equal((await read("bookings/fd2-stale")).status, "declined", "the host can still decline the outdated inquiry");
+
+  // Restoring the original type lets the unchanged inquiry approve normally; a later price edit does not touch its snapshot.
+  await patch(`listings/${listingId}`, { listingType: "rv_space", price: 150 });
+  const approved = await approve({ bookingId: "fd2-fresh" });
+  assert.equal(approved.data.resourceId, "fd2-unit");
+  const fresh = await read("bookings/fd2-fresh");
+  assert.equal(fresh.status, "approved");
+  assert.equal(fresh.priceSnapshot.rate, 100, "approval keeps the price quoted at inquiry time");
+  assert.equal((await read("inventoryDays/fd2-unit__2099-05-10")).reservedCount, 1);
+  assert.ok(await read("bookingPrivate/fd2-fresh"));
+
+  // Legacy inquiries that only recorded bookingType are also protected from a category change.
+  await seedBooking("fd2-legacy", listingId, users.other.uid, "fd2-unit", "2099-06-01", "2099-06-02");
+  await patch(`listings/${listingId}`, { listingType: "land_space" });
+  await assert.rejects(() => approve({ bookingId: "fd2-legacy" }), (error) =>
+    error.code === "functions/failed-precondition" && /Land space/.test(error.message));
+});
+
+test("FD-003B: Request a Spot threads opened before acceptance are closed by the booking's terminal state", async () => {
+  const requestId = "fd3-thread";
+  const { hostResponseId, otherResponseId, accept } = await seedConvertibleRequest(requestId);
+  const open = httpsCallable(functions, "getOrCreateSpotConversation");
+  const send = (conversationId, body) => httpsCallable(functions, "sendMessage")({ conversationId, messageId: randomUUID(), body });
+
+  await signIn(users.traveler);
+  await open({ responseId: hostResponseId });
+  await open({ responseId: otherResponseId });
+  await send(hostResponseId, "Opened before acceptance");
+  assert.equal((await read(`conversations/${hostResponseId}`)).bookingId, "", "pre-acceptance thread has no booking yet");
+  const { bookingId } = (await accept(hostResponseId)).data;
+  await send(hostResponseId, "Still open while the host decides");
+  assert.equal((await read(`conversations/${hostResponseId}`)).bookingId, "", "stale metadata is exactly what must not be trusted");
+
+  await signIn(users.host);
+  await httpsCallable(functions, "declineBooking")({ bookingId });
+  await assert.rejects(() => send(hostResponseId, "After decline"), (error) =>
+    error.code === "functions/failed-precondition" && /closed to new messages/.test(error.message));
+  await signIn(users.traveler);
+  await assert.rejects(() => send(hostResponseId, "After decline from traveler"), (error) => error.code === "functions/failed-precondition");
+  const history = await testEnv.authenticatedContext(users.traveler.uid, { email_verified: true }).firestore()
+    .collection("conversations").doc(hostResponseId).collection("messages").get();
+  assert.equal(history.size, 2, "historical messages stay readable to participants");
+  await assert.rejects(() => testEnv.authenticatedContext(users.owner.uid, { email_verified: true }).firestore()
+    .collection("conversations").doc(hostResponseId).collection("messages").get(), /permission|PERMISSION/i);
+  await send(otherResponseId, "The other host's thread keeps working after the request reopens");
+
+  // A thread opened after acceptance, then withdrawn by the traveler, is also governed by the booking.
+  const next = (await accept(otherResponseId)).data;
+  await open({ responseId: otherResponseId });
+  assert.equal((await read(`conversations/${otherResponseId}`)).bookingId, next.bookingId, "existing thread learns its booking");
+  await send(otherResponseId, "Pending confirmation");
+  await httpsCallable(functions, "cancelBooking")({ bookingId: next.bookingId, reopenRequest: true });
+  await assert.rejects(() => send(otherResponseId, "After cancellation"), (error) => error.code === "functions/failed-precondition");
+  await assert.rejects(() => open({ responseId: otherResponseId }).then(() => send(otherResponseId, "Reopen attempt")),
+    (error) => error.code === "functions/failed-precondition", "reopening the thread does not reactivate it");
+
+  // Unrelated active booking thread is unaffected.
+  await seed("bookings/fd3-direct", {
+    listingId: `${requestId}-host-space`, guestId: users.traveler.uid, hostId: users.host.uid,
+    checkIn: "2099-03-01", checkOut: "2099-03-02", status: "pending",
+  });
+  await httpsCallable(functions, "getOrCreateConversation")({ bookingId: "fd3-direct" });
+  await send("fd3-direct", "Direct inquiry thread still works");
+  const notification = await read(`notifications/${notificationIdFor(users.host.uid, `message:fd3-direct:${(await testEnv.authenticatedContext(users.traveler.uid, { email_verified: true }).firestore().collection("conversations").doc("fd3-direct").collection("messages").get()).docs[0].id}`)}`);
+  assert.equal(notification.type, "new_message");
+  assert.equal(notification.recipientRole, "host");
+});
+
+test("FD-003C: a participant with more than fifty conversations still retrieves the newest one first", async () => {
+  const hostDb = testEnv.authenticatedContext(users.host.uid, { email_verified: true }).firestore();
+  for (let index = 0; index < 55; index += 1) {
+    await seed(`conversations/fd3c-${String(index).padStart(2, "0")}`, {
+      contextType: "booking",
+      bookingId: `fd3c-${index}`,
+      guestId: index % 2 === 0 ? users.traveler.uid : users.other.uid,
+      hostId: users.host.uid,
+      participantIds: [users.traveler.uid, users.host.uid],
+      unreadCounts: {},
+      lastMessageText: `message ${index}`,
+      lastMessageAt: Timestamp.fromMillis(1_700_000_000_000 + index * 60_000),
+    });
+  }
+  const ordered = await hostDb.collection("conversations")
+    .where("hostId", "==", users.host.uid).orderBy("lastMessageAt", "desc").limit(50).get();
+  assert.equal(ordered.size, 50);
+  assert.equal(ordered.docs[0].id, "fd3c-54", "newest conversation is first");
+  assert.equal(ordered.docs.at(-1).id, "fd3c-05", "only the oldest five fall off the first page");
+  const travelerDb = testEnv.authenticatedContext(users.traveler.uid, { email_verified: true }).firestore();
+  const guestOrdered = await travelerDb.collection("conversations")
+    .where("guestId", "==", users.traveler.uid).orderBy("lastMessageAt", "desc").limit(50).get();
+  assert.equal(guestOrdered.docs[0].id, "fd3c-54");
+  await assert.rejects(() => testEnv.authenticatedContext(users.owner.uid, { email_verified: true }).firestore()
+    .collection("conversations").where("guestId", "==", users.traveler.uid).orderBy("lastMessageAt", "desc").limit(50).get(),
+  /permission|PERMISSION/i, "ordering does not widen conversation access");
+  const indexes = JSON.parse(require("node:fs").readFileSync("firestore.indexes.json", "utf8")).indexes;
+  for (const field of ["guestId", "hostId"]) {
+    assert.ok(indexes.some((entry) => entry.collectionGroup === "conversations"
+      && entry.fields.length === 2
+      && entry.fields[0].fieldPath === field && entry.fields[0].order === "ASCENDING"
+      && entry.fields[1].fieldPath === "lastMessageAt" && entry.fields[1].order === "DESCENDING"),
+    `composite index for ${field} + lastMessageAt is declared`);
+  }
 });
 
 test("marketplace messaging enforces booking participants, unread counts, duplicate delivery, and reports", async () => {
