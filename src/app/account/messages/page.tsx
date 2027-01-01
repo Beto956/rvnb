@@ -74,6 +74,7 @@ function AccountMessagesContent() {
   const [reportDetails, setReportDetails] = useState("");
   const [reportMessage, setReportMessage] = useState("");
   const [directConversation, setDirectConversation] = useState<ConversationSummary | null>(null);
+  const [directConversationState, setDirectConversationState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
   const visibleConversations = useMemo(
     () => listOwnerUid === currentUid ? conversations : [],
     [conversations, currentUid, listOwnerUid],
@@ -120,18 +121,27 @@ function AccountMessagesContent() {
   useEffect(() => {
     if (!currentUid || !selectedId) {
       setDirectConversation(null);
+      setDirectConversationState("idle");
       return;
     }
     if (visibleConversations.some((item) => item.id === selectedId)) {
       setDirectConversation(null);
+      setDirectConversationState("idle");
       return;
     }
     let active = true;
+    setDirectConversationState("loading");
     loadConversationById(db, currentUid, selectedId).then((conversation) => {
-      if (active) setDirectConversation(conversation);
+      if (active) {
+        setDirectConversation(conversation);
+        setDirectConversationState(conversation ? "ready" : "unavailable");
+      }
     }).catch((error: unknown) => {
       console.error("[RVNB] Direct conversation lookup failed", error);
-      if (active) setDirectConversation(null);
+      if (active) {
+        setDirectConversation(null);
+        setDirectConversationState("unavailable");
+      }
     });
     return () => { active = false; };
   }, [currentUid, selectedId, visibleConversations]);
@@ -282,7 +292,9 @@ function AccountMessagesContent() {
         </aside>
         <section className={styles.thread} aria-label="Selected conversation" aria-live="polite">
           {!selectedId ? <div className={styles.empty}><h2>Select a conversation</h2><p>Marketplace messages are available to participants in an eligible booking or Request a Spot response.</p></div> :
-            !selectedConversation ? <p role="status">Loading conversation…</p> :
+            !selectedConversation ? directConversationState === "unavailable"
+              ? <div role="status"><p>This conversation is unavailable.</p><button type="button" onClick={() => router.replace("/account/messages")}>Back to messages</button></div>
+              : <p role="status">Loading conversation…</p> :
               <>
                 <header className={styles.threadHeader}>
                   <h2>{selectedConversation.contextType === "spot_response"

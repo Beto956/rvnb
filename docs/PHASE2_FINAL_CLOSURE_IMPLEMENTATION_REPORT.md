@@ -3,8 +3,8 @@
 **Repository:** `Beto956/rvnb`
 **Closure branch:** `phase-2/final-closure`
 **Baseline candidate:** `83948d80084b56dcf96470dfeaa6f6f93ea27993`
-**Branch HEAD before final closure commit:** `83948d80084b56dcf96470dfeaa6f6f93ea27993`
-**Status:** Local implementation complete for the approved routine closure scope. No commit, push, deployment, production access, migration, or Phase 3 implementation occurred.
+**Committed branch HEAD before this evidence refresh:** `3be5f494271deafd0e11269e183822b34d45275d`
+**Status:** The approved routine closure package is on the committed branch HEAD. This evidence refresh adds uncommitted changes; it created no commit, push, deployment, production access, migration, or Phase 3 implementation.
 
 ## Closure package verification
 
@@ -47,7 +47,11 @@ All seven package files matched `docs/phase2-final-closure/SHA256SUMS`. The erra
 
 ## CPX evidence limitation
 
-The closure suite executes padding mutations and verifies the trusted-writer static/mutation guard. It does not provide an exact per-path Firestore expression count. That remains a precise independent Reviewer measurement requirement.
+The Rules emulator accepts a 51-expression padding fixture on one
+`memberProfiles` path. The source guard rejects three executable mutations
+(lockdown, typed listing validation, and amenity transitions). Neither result
+provides an exact per-path Firestore expression count or completes the
+numeric-threshold mutation; those remain independent Reviewer requirements.
 
 ## Remaining independent work
 
@@ -74,3 +78,40 @@ The closure package's full browser walkthrough remains to be performed under ind
 - Fresh-clone second-person verification remains to be independently recorded.
 - Production legal copy and deployment remain outside scope.
 - Independent Grok verification remains pending.
+
+## Final evidence reconciliation — 2027-01-01
+
+The final local `npm run test:regression` run on Node 24.13.1 completed
+377 tests: 371 passed, 0 failed, and 6 skipped. The Functions contention
+stress test at N=2, 5, and 10 completed in that run; a previously reported
+standalone timeout was not reproduced. TypeScript, the 41-route production
+build, and lint passed on Node 24 (0 errors, 25 warnings). Node 22.23.5
+verification on the final candidate and independent SHA-bound review remain
+open.
+
+The CPX guard now pins the current `firestore.rules` and
+`functions/listings.js` SHA-256 values. The emulator's 51-expression padding
+probe still covers only one member-profile path, not all required client-write
+paths plus Storage, and no path-cost baseline is available. The static guard
+rejects three source mutations (lockdown, typed listing validation, and
+amenity-transition behavior); the numeric-threshold padding mutation remains
+unexecuted. Earlier references to four completed mutation checks should not be
+read as completion of the approved four-mutation requirement.
+
+Named emulator assertions now cover acceptance on an expired open request,
+undated decline/cancel behavior, and the 50-foot `maxLengthFt` boundary.
+Legacy-conversation coverage now exercises fallback list loading and
+participant-authorized direct lookup; no signed-in legacy-thread browser
+walkthrough was done.
+
+The isolated signed-out respond browser check passed, including reload and a
+zero-document `hostOpportunities` check. The demo runbook and ordered
+deployment/rollback plan are updated. The second-person fresh-clone walkthrough
+and founder approval of the deployment plan remain outstanding.
+
+CP-01-12 still lacks task-specific read-amplification, shared rate-limit,
+refresh-persistent idempotency, nonce-CSP, and orphan-upload cleanup evidence.
+CP-03-06 still lacks the exhaustive `(from,to) × actor` emulator matrix. Phase
+2 remains NOT ACCEPTED; isolated Phase 3 sandbox entry is a separate gate and
+does not require production deployment or live-money authorization, but no
+Phase 3 work was authorized here.

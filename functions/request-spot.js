@@ -2,6 +2,7 @@
 const { FieldValue } = require("firebase-admin/firestore");
 const { isDeepStrictEqual } = require("node:util");
 const { createNotification } = require("./notifications");
+const { validateDocumentId } = require("./document-id");
 
 const MAX_ADDITIONAL_RVS = 10;
 const MAX_GUESTS_OR_WORKERS = 100;
@@ -262,12 +263,7 @@ function validateLinkedResponse(data) {
 }
 
 function requestIdFrom(data) {
-  const requestId = data?.requestId;
-  if (typeof requestId !== "string" || requestId.length < 1 || requestId.length > 150
-    || requestId.includes("/")) {
-    fail("invalid-argument", "Request ID is invalid.");
-  }
-  return requestId;
+  return validateDocumentId(data?.requestId, "Request ID", fail);
 }
 
 async function saveDraft(db, auth, data) {

@@ -2,7 +2,7 @@
 
 **Document status:** Authoritative master plan. Future development sessions must reference and update this document.
 **Created:** 2026-12-03 (Phase 1 session)
-**Last updated:** 2026-12-24 (Phase 2 Remediation Package 01: FD-001/FD-002/FD-003 implemented locally; see §29)
+**Last updated:** 2027-01-01 (Phase 2 final closure evidence checkpoint; see final closure section)
 **Supersedes:** `docs/RVNB_COMPREHENSIVE_E2E_VERIFICATION.md` and `docs/RVNB_LOGIC_AUDIT_VERIFIED.md` (both dated 2026-08-15; preserved as historical records — see "Historical documentation" below).
 
 ---
@@ -2122,3 +2122,60 @@ resolution.
 
 Phase 2 remains NOT ACCEPTED. Phase 3 remains NOT READY and NOT AUTHORIZED.
 Independent Grok retesting is required against the final closure candidate.
+
+### Final closure evidence checkpoint — 2027-01-01
+
+This checkpoint supersedes the earlier interim test totals above for current
+local evidence. The final `npm run test:regression` run on Node 24.13.1
+completed **377 tests: 371 passed, 0 failed, 6 skipped** (unit 143/140/0/3;
+emulator 39/39; auth 1/1; Firestore Rules 114/111/0/3; Storage Rules 8/8;
+Functions 61/61; demo/H1–H14 11/11). The Functions contention stress test at
+N=2, 5, and 10 completed in that run; the previously noted stress timeout was
+not reproduced. TypeScript, build (41 routes), and lint passed on Node 24;
+lint retained 25 warnings. The required Node 22.23.5 final-candidate run and
+independent SHA-bound review remain outstanding.
+
+The local signed-out respond walkthrough used the synthetic
+`demo-rvnb-closure-final` project. `/request-spot/respond?requestId=demo-request-01`
+redirected to login with the full encoded return URL; reload preserved it and
+the emulator contained zero host-opportunity documents. No production service
+or Maps key was used. CP-04-04's runbook is updated; the second-person
+fresh-clone walkthrough remains outstanding.
+
+CPX status is **not complete numerical expression-cost verification**. The
+unskipped guard pins the current `firestore.rules` and `functions/listings.js`
+hashes, the MD-01 30-create and MD-02 33-edit callable suites pass, and the
+emulator accepted 51 added expressions on one member-profile rule path. That
+does not establish the required padding headroom on all 16 remaining
+client-writable paths plus Storage or any per-path measured cost. Static
+mutations for lockdown, typed listing validation, and amenity transitions are
+rejected; the fourth mutation requiring a numeric path-cost threshold was not
+executed because no cost measurement/baseline is available. CP-02-11..13 stay
+open for independent Reviewer resolution; no waiver or measurement is
+invented.
+
+The latest `npm audit --omit=dev` reports `protobufjs@7.6.5` with
+`GHSA-vr58-973w-rrxh` and `GHSA-85hq-9rm8-3w8q` (affected range `<=7.6.5`);
+`7.6.6` is available and the Functions lockfile already resolves 7.6.6.
+Founder review of a scoped root dependency update is recommended; no upgrade
+was made.
+
+CP-01-12 remains partial: no `approveBooking` read-amplification measurement,
+shared geocode limiter, refresh-stable idempotency key, nonce-based production
+CSP, or cleanup for uploaded-but-uncommitted Storage photos has been verified.
+CP-03-06 still lacks the exhaustive `(from,to) × actor` emulator transition
+matrix; named lifecycle tests cover key flows but do not replace that matrix.
+The engineering-selected 50-foot `maxLengthFt` ceiling rejects longer RV
+profiles; the new emulator assertion rejects 51 ft and 1e9, while the
+existing worst-case create accepts 50 ft. Compatibility for RVs over 50 ft
+needs founder/reviewer confirmation.
+
+Phase classification: Phase 2 technical acceptance remains pending independent
+verification and founder sign-off. Isolated Phase 3 sandbox entry does not
+require production deployment or live-money authorization, but still requires
+Phase 2 acceptance and separate written Phase 3 scope/backend authorization.
+Production release and live-money activation remain separate later gates.
+No Phase 3 work was started. Final recommendation for this evidence package:
+**NOT READY FOR INDEPENDENT RETEST** until the material CPX, reliability, and
+state-matrix evidence gaps are resolved or explicitly accepted by the
+independent Reviewer and founder.

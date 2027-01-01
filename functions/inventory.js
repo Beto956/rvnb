@@ -2,6 +2,7 @@
 const { createHash } = require("node:crypto");
 const { FieldValue } = require("firebase-admin/firestore");
 const { createNotification } = require("./notifications");
+const { validateDocumentId } = require("./document-id");
 const {
   calculatePricingEstimate,
   normalizePricingDetails,
@@ -650,11 +651,10 @@ async function configureListingInventory(db, auth, data) {
 }
 
 function validDocumentId(value, field) {
-  const result = string(value, 150, field);
-  if (result.includes("/")) {
-    throw new InventoryError("invalid-argument", `${field} is invalid.`);
-  }
-  return result;
+  const normalized = string(value, 150, field);
+  return validateDocumentId(normalized, field, (code, message) => {
+    throw new InventoryError(code, message);
+  });
 }
 
 async function createBookingInquiry(db, auth, data) {

@@ -114,23 +114,28 @@ exports.requestHostRole = onCall(callable(async (request) => {
   if (request.auth.token?.email_verified !== true) {
     throw new requestSpot.RequestSpotError("failed-precondition", "Verify your email before requesting host access.");
   }
+  if (request.auth.token?.owner === true) {
+    return { role: "owner", hostOnboardingRequested: false };
+  }
   const uid = request.auth.uid;
   const userRef = db.collection("users").doc(uid);
-  await db.runTransaction(async (transaction) => {
+  const role = await db.runTransaction(async (transaction) => {
     const snap = await transaction.get(userRef);
     if (!snap.exists) {
       throw new requestSpot.RequestSpotError("not-found", "Complete initial profile setup before requesting host access.");
     }
-    const role = snap.data().role;
-    if (role === "owner") {
-      throw new requestSpot.RequestSpotError("failed-precondition", "Owner accounts already have marketplace privileges.");
+    if (snap.data().role === "owner") {
+      return "owner";
     }
     transaction.update(userRef, {
       role: "host",
       hostOnboardingRequestedAt: FieldValue.serverTimestamp(),
     });
+    return "host";
   });
-  await admin.auth().setCustomUserClaims(uid, { host: true });
+  if (role === "owner") {
+    return { role: "owner", hostOnboardingRequested: false };
+  }
   return { role: "host", hostOnboardingRequested: true };
 }));
 

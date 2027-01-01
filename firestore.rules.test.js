@@ -768,6 +768,70 @@ test("member profile: writes are owner-only and validated", async () => {
   );
 });
 
+test("FD-P2-02: member profile create and update require verified email", async () => {
+  const user = { uid: "unverified-member-profile", email: "member-profile@example.test" };
+  const unverifiedDb = dbAsUnverified(user);
+  const verifiedDb = dbAs(user);
+  const ref = doc(verifiedDb, "memberProfiles", user.uid);
+  const payload = memberProfile({ userId: user.uid });
+
+  await assertFails(setDoc(doc(unverifiedDb, "memberProfiles", user.uid), payload));
+  await assertSucceeds(setDoc(ref, payload));
+  await assertFails(updateDoc(doc(unverifiedDb, "memberProfiles", user.uid), { bio: "Unverified change" }));
+  await assertSucceeds(updateDoc(ref, { bio: "Verified change" }));
+  await assertFails(updateDoc(doc(dbAsOther(), "memberProfiles", user.uid), { bio: "Cross-user change" }));
+});
+
+test("FD-P2-02: community post and reply updates require verified email", async () => {
+  const user = { uid: "unverified-community-editor", email: "community-editor@example.test" };
+  const unverifiedDb = dbAsUnverified(user);
+  const verifiedDb = dbAs(user);
+  const post = communityPost({ authorId: user.uid });
+  const postRef = doc(verifiedDb, "communityPosts", "verified-edit");
+  const replyRef = doc(verifiedDb, "communityPosts", "verified-edit", "replies", "reply-1");
+
+  await seed("communityPosts/verified-edit", post);
+  await seed("communityPosts/verified-edit/replies/reply-1", communityReply({ authorId: user.uid }));
+
+  await assertFails(updateDoc(doc(unverifiedDb, "communityPosts", "verified-edit"), {
+    title: "Unverified post edit",
+    updatedAt: new Date(),
+  }));
+  await assertSucceeds(updateDoc(postRef, { title: "Verified post edit", updatedAt: new Date() }));
+  await assertFails(updateDoc(doc(dbAsOther(), "communityPosts", "verified-edit"), {
+    title: "Cross-user post edit",
+    updatedAt: new Date(),
+  }));
+
+  await assertFails(updateDoc(doc(unverifiedDb, "communityPosts", "verified-edit", "replies", "reply-1"), {
+    body: "Unverified reply edit",
+    updatedAt: new Date(),
+  }));
+  await assertSucceeds(updateDoc(replyRef, { body: "Verified reply edit", updatedAt: new Date() }));
+  await assertFails(updateDoc(doc(dbAsOther(), "communityPosts", "verified-edit", "replies", "reply-1"), {
+    body: "Cross-user reply edit",
+    updatedAt: new Date(),
+  }));
+});
+
+test("FD-P2-02: both additional-RV delete paths require verified email and ownership", async () => {
+  const user = { uid: "unverified-rv-owner", email: "rv-owner@example.test" };
+  const requestId = "additional-rv-delete";
+  const paths = [
+    `spotRequests/${requestId}/additionalRvs/rv-1`,
+    `spotRequestPublic/${requestId}/additionalRvs/rv-1`,
+  ];
+  await seed(`spotRequests/${requestId}`, { ...draftRequest(), requesterId: user.uid });
+  for (const path of paths) await seed(path, { requesterId: user.uid });
+
+  for (const path of paths) {
+    await assertFails(deleteDoc(doc(dbAsUnverified(user), path)));
+    await assertFails(deleteDoc(doc(dbAsOther(), path)));
+    await assertSucceeds(deleteDoc(doc(dbAs(user), path)));
+    await seed(path, { requesterId: user.uid });
+  }
+});
+
 test("member profile never exposes the private users/{uid} document to visitors", async () => {
   const anonDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(getDoc(doc(anonDb, "users", users.guest.uid)));
@@ -1573,6 +1637,28 @@ test("closure: unverified users cannot publish community or intake submissions",
     status: "new",
     createdAt: new Date(),
   }));
+});
+
+test("FD-P2-02: signup-shaped profile updates tolerate omitted optional fields safely", async () => {
+  for (const [user, contextFactory] of [
+    [{ uid: "verified-initial-profile", email: "verified-profile@example.test" }, dbAs],
+    [{ uid: "unverified-initial-profile", email: "unverified-profile@example.test" }, dbAsUnverified],
+  ]) {
+    const db = contextFactory(user);
+    const userRef = doc(db, "users", user.uid);
+    await assertSucceeds(setDoc(userRef, {
+      email: user.email,
+      role: "guest",
+      createdAt: new Date(),
+    }));
+    await assertSucceeds(updateDoc(userRef, { displayName: "Initial profile" }));
+    await assertSucceeds(updateDoc(userRef, { city: "Austin" }));
+    await assertSucceeds(updateDoc(userRef, { state: "TX" }));
+    await assertFails(updateDoc(userRef, { displayName: "x".repeat(61) }));
+    await assertFails(updateDoc(userRef, { city: 42 }));
+    await assertFails(updateDoc(userRef, { role: "host" }));
+    await assertFails(updateDoc(doc(dbAsOther(), "users", user.uid), { city: "Elsewhere" }));
+  }
 });
 
 test("booking inquiry creation is restricted to the trusted Functions boundary", async () => {

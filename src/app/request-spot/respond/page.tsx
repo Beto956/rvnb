@@ -196,7 +196,7 @@ function RespondToRequestContent() {
         console.error(error);
         if (active) {
           setLinkedRequest(null);
-          setLinkedRequestMsg("We couldn't verify that request. No response was submitted.");
+          setLinkedRequestMsg("This request is no longer available for responses. No response was submitted.");
         }
       } finally {
         if (active) setLinkedRequestLoading(false);

@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { createHash } = require("node:crypto");
 const { FieldValue } = require("firebase-admin/firestore");
+const { validateDocumentId } = require("./document-id");
 const { isValidMoneyAmount, validatePricingDetails } = require("./pricing-estimate");
 
 const LISTING_TYPES = new Set(["rv_space", "land_space", "host_rv", "mobile_home", "cabin"]);
@@ -77,9 +78,7 @@ function boundedString(value, maximum, field, allowEmpty = true) {
 }
 
 function identifier(value, field) {
-  if (typeof value !== "string" || value.length < 1 || value.length > 150 || value.includes("/")) {
-    fail("invalid-argument", `${field} is invalid.`);
-  }
+  return validateDocumentId(value, field, fail);
 }
 
 function operationId(value) {

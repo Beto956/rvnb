@@ -775,15 +775,15 @@ service cloud.firestore {
           'displayName', 'city', 'state'
         ])
         && request.resource.data.role == resource.data.role
-        && (request.resource.data.displayName == null
-          || (request.resource.data.displayName is string
-            && request.resource.data.displayName.size() <= 60))
-        && (request.resource.data.city == null
-          || (request.resource.data.city is string
-            && request.resource.data.city.size() <= 80))
-        && (request.resource.data.state == null
-          || (request.resource.data.state is string
-            && request.resource.data.state.size() <= 40));
+        && (request.resource.data.get('displayName', null) == null
+          || (request.resource.data.get('displayName', null) is string
+            && request.resource.data.get('displayName', null).size() <= 60))
+        && (request.resource.data.get('city', null) == null
+          || (request.resource.data.get('city', null) is string
+            && request.resource.data.get('city', null).size() <= 80))
+        && (request.resource.data.get('state', null) == null
+          || (request.resource.data.get('state', null) is string
+            && request.resource.data.get('state', null).size() <= 40));
       allow delete: if false;
     }
 
@@ -797,13 +797,13 @@ service cloud.firestore {
       allow list: if (exists(/databases/$(database)/documents/memberProfiles/$(userId))
           && resource.data.visibility == 'public')
         || (signedIn() && request.auth.uid == userId);
-      allow create: if signedIn()
+      allow create: if emailVerified()
         && request.auth.uid == userId
         && request.resource.data.userId == userId
         && request.resource.data.keys().hasAll(['photoURL'])
         && safeMemberProfile(request.resource.data)
         && request.resource.data.createdAt == request.resource.data.updatedAt;
-      allow update: if signedIn()
+      allow update: if emailVerified()
         && request.auth.uid == userId
         && resource.data.userId == userId
         && request.resource.data.userId == userId
@@ -1154,7 +1154,7 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.requesterId == request.auth.uid);
       allow create, update: if emailVerified() && ownsEditableRequest()
         && safeSpotRequestProfile(request.resource.data, requestId);
-      allow delete: if ownsEditableRequest();
+      allow delete: if emailVerified() && ownsEditableRequest();
     }
 
     match /spotRequestPublic/{requestId} {
@@ -1196,7 +1196,7 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.isFinalized == false
         && safeSpotRequestProfile(request.resource.data, requestId)
         && matchingSourceProfile();
-      allow delete: if signedIn()
+      allow delete: if emailVerified() && signedIn()
         && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.requesterId == request.auth.uid
         && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.status == 'draft'
         && get(/databases/$(database)/documents/spotRequests/$(requestId)).data.isFinalized == false;
@@ -1374,7 +1374,7 @@ service cloud.firestore {
         && safeAuthorDisplayName(request.resource.data.authorDisplayName)
         && request.resource.data.status == 'active'
         && request.resource.data.createdAt == request.resource.data.updatedAt;
-      allow update: if signedIn()
+      allow update: if emailVerified() && signedIn()
         && resource.data.authorId == request.auth.uid
         && request.resource.data.authorId == resource.data.authorId
         && request.resource.data.authorDisplayName == resource.data.authorDisplayName
@@ -1405,7 +1405,7 @@ service cloud.firestore {
           && request.resource.data.status == 'active'
           && request.resource.data.createdAt == request.resource.data.updatedAt
           && get(/databases/$(database)/documents/communityPosts/$(postId)).data.status == 'active';
-        allow update: if signedIn()
+        allow update: if emailVerified() && signedIn()
           && resource.data.authorId == request.auth.uid
           && request.resource.data.authorId == resource.data.authorId
           && request.resource.data.authorDisplayName == resource.data.authorDisplayName

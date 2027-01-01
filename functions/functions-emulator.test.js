@@ -25,6 +25,7 @@ const { connectStorageEmulator, getDownloadURL, getStorage, ref, uploadBytes, de
 const { connectFunctionsEmulator, getFunctions, httpsCallable } = require("firebase/functions");
 const inventoryCore = require("./inventory");
 const { notificationIdFor } = require("./notifications");
+const { scan: scanHistoricalRecords } = require("../scripts/closure-historical-dry-run.cjs");
 
 const requestDraftHelpers = (() => {
   const loaded = {};
@@ -1009,6 +1010,85 @@ test("trusted listing updates support all cross-type transitions without stale t
   }
 });
 
+test("host-provided RV amenity removal survives the edit page, callable update, and persisted reload", async () => {
+  await signIn(users.host);
+  const create = httpsCallable(functions, "createListing");
+  const hostRvValues = md02Values("host_rv", "minimum", "none");
+  hostRvValues.stayAmenities = {
+    wifi: "available",
+    heating: "shared",
+    connectedPower: "available",
+    potableWater: "shared",
+    sewerConnection: "available",
+    holdingTank: "unavailable",
+  };
+  const built = {
+    listing: {
+      hostId: users.host.uid,
+      ...JSON.parse(JSON.stringify(md02AppModules.form.buildListingFields(hostRvValues))),
+      createdAt: new Date(),
+    },
+    privateData: { accessInstructions: "" },
+  };
+
+  for (const accommodationType of ["cabin", "mobile_home"]) {
+    const listingId = `host-rv-${accommodationType}-${randomUUID()}`;
+    await create(md02CallableCreateRequest(listingId, built));
+    const before = await read(`listings/${listingId}`);
+    const privateBefore = await read(`listingPrivate/${listingId}`);
+    const initial = md02AppModules.edit.__listingToFormValues(before, privateBefore);
+    assert.equal(initial.stayAmenities.connectedPower, "available");
+
+    const next = md02Values(accommodationType, "minimum", "none");
+    next.stayAmenities = { ...initial.stayAmenities };
+    const patch = md02AppModules.edit.__buildListingEditPatch(
+      initial,
+      next,
+      {},
+      {},
+      {}
+    );
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(patch.stayAmenities)),
+      JSON.parse(JSON.stringify(md02AppModules.form.buildListingFields(next).stayAmenities))
+    );
+    for (const key of ["connectedPower", "potableWater", "sewerConnection", "holdingTank"]) {
+      assert.equal(Object.hasOwn(patch.stayAmenities, key), false, key);
+    }
+
+    await md02UpdateCallable(listingId, next, patch);
+    const saved = await read(`listings/${listingId}`);
+    assert.equal(saved.listingType, accommodationType);
+    assert.deepEqual(saved.stayAmenities, JSON.parse(JSON.stringify(patch.stayAmenities)));
+    assert.equal(saved.stayAmenities.wifi, "available");
+    for (const key of ["connectedPower", "potableWater", "sewerConnection", "holdingTank"]) {
+      assert.equal(Object.hasOwn(saved.stayAmenities, key), false, key);
+    }
+
+    const reloaded = md02AppModules.edit.__listingToFormValues(
+      saved,
+      await read(`listingPrivate/${listingId}`)
+    );
+    const backToHostRv = md02Values("host_rv", "minimum", "none");
+    backToHostRv.stayAmenities = {
+      ...reloaded.stayAmenities,
+      connectedPower: "available",
+    };
+    const backPatch = md02AppModules.edit.__buildListingEditPatch(
+      reloaded,
+      backToHostRv,
+      {},
+      {},
+      {}
+    );
+    await md02UpdateCallable(listingId, backToHostRv, backPatch);
+    const switchedBack = await read(`listings/${listingId}`);
+    assert.equal(switchedBack.listingType, "host_rv");
+    assert.equal(switchedBack.stayAmenities.wifi, "available");
+    assert.equal(switchedBack.stayAmenities.connectedPower, "available");
+  }
+});
+
 test("MD-A and MD-B reject invalid typed results and legacy nearbyAttractions boundaries fail closed", async () => {
   await signIn(users.host);
   const create = httpsCallable(functions, "createListing");
@@ -1049,6 +1129,8 @@ test("MD-A and MD-B reject invalid typed results and legacy nearbyAttractions bo
       await rejectPatch({ stayAmenities: { wifi: "maybe" } }, "invalid-argument", "invalid amenities");
     } else {
       await rejectPatch({ maxLengthFt: -1 }, "invalid-argument", "invalid maxLengthFt");
+      await rejectPatch({ maxLengthFt: 51 }, "invalid-argument", "maxLengthFt above the 50-foot limit");
+      await rejectPatch({ maxLengthFt: 1e9 }, "invalid-argument", "oversized maxLengthFt");
       await rejectPatch({ hookups: "Impossible" }, "invalid-argument", "invalid hookups");
       await rejectPatch({ rvCompatibility: { rvTypesAllowed: ["Unknown"] } }, "invalid-argument", "invalid RV compatibility");
     }
@@ -1939,7 +2021,7 @@ test("legacy Request a Spot drafts retain RV data through untouched, repeated, a
   assert.equal(stored.additionalRvs[1].laundryNeed, "Laundry provided");
 });
 
-test("booking inquiries and declines create private, idempotent recipient notifications", async () => {
+test("booking inquiries snapshot immutable cancellation policy and create private recipient notifications", async () => {
   await seed("listings/notification-listing", {
     hostId: users.host.uid,
     title: "Demonstration listing",
@@ -1972,11 +2054,19 @@ test("booking inquiries and declines create private, idempotent recipient notifi
   const booking = await read(`bookings/${inquiry.bookingId}`);
   assert.equal(booking.status, "pending");
   assert.equal(booking.cancellationPolicyVersion, "phase2-inquiry-v1");
+  const policySnapshot = booking.cancellationPolicySnapshot;
   assert.equal(
-    booking.cancellationPolicySnapshot,
+    policySnapshot,
     "Phase 2 is an inquiry/reservation workflow with no online payment capture. " +
       "Approved stays may be cancelled before the property-local check-in date. " +
       "Pending requests may be cancelled or withdrawn; early departure, refunds, and live-money terms remain outside this interim policy."
+  );
+  const travelerDb = testEnv.authenticatedContext(users.traveler.uid, { email_verified: true }).firestore();
+  await assert.rejects(
+    () => updateDoc(doc(travelerDb, `bookings/${inquiry.bookingId}`), {
+      cancellationPolicySnapshot: "Client replacement policy.",
+    }),
+    (error) => error.code === "permission-denied"
   );
   const pendingEvent = await read(`bookingEvents/${bookingEventId(inquiry.bookingId, "pending")}`);
   assert.equal(pendingEvent.previousStatus, null);
@@ -2085,7 +2175,10 @@ test("booking inquiries and declines create private, idempotent recipient notifi
   await signIn(users.host);
   const decline = httpsCallable(functions, "declineBooking");
   await decline({ bookingId: inquiry.bookingId });
-  assert.equal((await read(`bookings/${inquiry.bookingId}`)).status, "declined");
+  const declinedBooking = await read(`bookings/${inquiry.bookingId}`);
+  assert.equal(declinedBooking.status, "declined");
+  assert.equal(declinedBooking.cancellationPolicyVersion, booking.cancellationPolicyVersion);
+  assert.equal(declinedBooking.cancellationPolicySnapshot, policySnapshot);
   const declinedEvent = await read(`bookingEvents/${bookingEventId(inquiry.bookingId, "declined")}`);
   assert.equal(declinedEvent.previousStatus, "pending");
   assert.equal(declinedEvent.status, "declined");
@@ -2389,6 +2482,22 @@ async function assertProjectionsMatch(requestId, expected) {
   assert.equal(source.bookingId, published.bookingId, "bookingId stays in sync");
 }
 
+test("FD-001: an expired open request cannot accept an offer for future stay dates", async () => {
+  const requestId = "fd1-expired-open";
+  const { hostResponseId, accept } = await seedConvertibleRequest(requestId, {
+    startDate: "2020-01-01",
+    endDate: "2020-01-03",
+  });
+  await signIn(users.traveler);
+  await assert.rejects(
+    () => accept(hostResponseId, { checkIn: "2099-01-10", checkOut: "2099-01-12" }),
+    (error) => error.code === "functions/failed-precondition" && /expired or undated/.test(error.message)
+  );
+  await assertProjectionsMatch(requestId, { status: "open" });
+  assert.equal((await read(`hostOpportunities/${hostResponseId}`)).responseStatus, undefined);
+  assert.equal(await read(`bookings/spot-${createHash("sha256").update(`${requestId}:${hostResponseId}`).digest("hex").slice(0, 40)}`), undefined);
+});
+
 test("FD-001: host approval closes the confirmed request and a competing acceptance cannot create a second booking", async () => {
   const requestId = "fd1-approve";
   const { hostResponseId, otherResponseId, accept } = await seedConvertibleRequest(requestId);
@@ -2490,6 +2599,42 @@ test("FD-001: a decline after the requested dates have passed closes the request
   assert.equal(inventoryCore.spotRequestDatesRemainValid({ endDate: "2020-01-03" }, "UTC", Date.now()), false);
   assert.equal(inventoryCore.spotRequestDatesRemainValid({ startDate: "2099-01-01" }, "UTC", Date.now()), true);
   assert.equal(inventoryCore.spotRequestDatesRemainValid({}, "UTC", Date.now()), false);
+});
+
+test("FD-001: undated requests close rather than reopen after decline or traveler cancellation", async () => {
+  const declineRequestId = "fd1-undated-decline";
+  const declineFixture = await seedConvertibleRequest(declineRequestId);
+  await signIn(users.traveler);
+  const { bookingId: declinedBookingId } = (await declineFixture.accept(declineFixture.hostResponseId)).data;
+  await patch(`spotRequests/${declineRequestId}`, { startDate: null, endDate: null });
+  await patch(`spotRequestPublic/${declineRequestId}`, { startDate: null, endDate: null });
+  await signIn(users.host);
+  const decline = await httpsCallable(functions, "declineBooking")({ bookingId: declinedBookingId });
+  assert.equal(decline.data.requestOutcome, "closed_expired");
+  await assertProjectionsMatch(declineRequestId, {
+    status: "closed",
+    closureReason: "dates_expired",
+    acceptedResponseId: declineFixture.hostResponseId,
+    bookingId: declinedBookingId,
+  });
+
+  const cancelRequestId = "fd1-undated-cancel";
+  const cancelFixture = await seedConvertibleRequest(cancelRequestId);
+  await signIn(users.traveler);
+  const { bookingId: cancelledBookingId } = (await cancelFixture.accept(cancelFixture.hostResponseId)).data;
+  await patch(`spotRequests/${cancelRequestId}`, { startDate: null, endDate: null });
+  await patch(`spotRequestPublic/${cancelRequestId}`, { startDate: null, endDate: null });
+  const cancel = await httpsCallable(functions, "cancelBooking")({
+    bookingId: cancelledBookingId,
+    reopenRequest: true,
+  });
+  assert.equal(cancel.data.requestOutcome, "closed_expired");
+  await assertProjectionsMatch(cancelRequestId, {
+    status: "closed",
+    closureReason: "dates_expired",
+    acceptedResponseId: cancelFixture.hostResponseId,
+    bookingId: cancelledBookingId,
+  });
 });
 
 test("FD-001: traveler cancellation honours an explicit reopen or close choice and never reopens silently", async () => {
@@ -2945,6 +3090,89 @@ test("Request a Spot response conversations are available only to the request pa
     () => httpsCallable(functions, "getOrCreateConversation")({ bookingId: responseId }),
     (error) => error.code === "functions/not-found"
   );
+});
+
+test("declined and withdrawn responses reopen only existing participant threads", async () => {
+  for (const status of ["declined", "withdrawn"]) {
+    const requestId = `terminal-request-${status}`;
+    const responseId = `${requestId}__${users.host.uid}`;
+    await seed(`spotRequests/${requestId}`, {
+      requesterId: users.traveler.uid,
+      status: "open",
+      isFinalized: true,
+    });
+    await seed(`spotRequestPublic/${requestId}`, {
+      requesterId: users.traveler.uid,
+      status: "open",
+      isFinalized: true,
+    });
+    await seed(`hostOpportunities/${responseId}`, {
+      requestId,
+      requesterId: users.traveler.uid,
+      hostId: users.host.uid,
+      listingId: "terminal-listing",
+      submissionType: "respond_to_request",
+      sourceType: "host_opportunity",
+      responseStatus: status,
+    });
+    await seed(`conversations/${responseId}`, {
+      contextType: "spot_response",
+      responseId,
+      requestId,
+      guestId: users.traveler.uid,
+      hostId: users.host.uid,
+      participantIds: [users.traveler.uid, users.host.uid],
+      unreadCounts: { [users.traveler.uid]: 0, [users.host.uid]: 0 },
+      lastMessageText: "Historical thread",
+      createdAt: Timestamp.now(),
+    });
+
+    const open = httpsCallable(functions, "getOrCreateSpotConversation");
+    await signIn(users.traveler);
+    assert.equal((await open({ responseId })).data.conversationId, responseId);
+    await assert.rejects(
+      () => httpsCallable(functions, "sendMessage")({
+        conversationId: responseId,
+        messageId: randomUUID(),
+        body: "Terminal conversations remain read-only.",
+      }),
+      (error) => error.code === "functions/failed-precondition"
+    );
+    await signIn(users.other);
+    await assert.rejects(
+      () => open({ responseId }),
+      (error) => error.code === "functions/permission-denied"
+    );
+    await signIn(users.host);
+    assert.equal((await open({ responseId })).data.conversationId, responseId);
+
+    const absentRequestId = `${requestId}-without-thread`;
+    const absentResponseId = `${absentRequestId}__${users.host.uid}`;
+    await seed(`spotRequests/${absentRequestId}`, {
+      requesterId: users.traveler.uid,
+      status: "open",
+      isFinalized: true,
+    });
+    await seed(`spotRequestPublic/${absentRequestId}`, {
+      requesterId: users.traveler.uid,
+      status: "open",
+      isFinalized: true,
+    });
+    await seed(`hostOpportunities/${absentResponseId}`, {
+      requestId: absentRequestId,
+      requesterId: users.traveler.uid,
+      hostId: users.host.uid,
+      listingId: "terminal-listing",
+      submissionType: "respond_to_request",
+      sourceType: "host_opportunity",
+      responseStatus: status,
+    });
+    await assert.rejects(
+      () => open({ responseId: absentResponseId }),
+      (error) => error.code === "functions/failed-precondition"
+    );
+    assert.equal(await read(`conversations/${absentResponseId}`), undefined);
+  }
 });
 
 test("only the verified owner can resolve message reports, with idempotent internal notes", async () => {
@@ -3577,6 +3805,11 @@ test("repeated concurrent approval stress runs at N=2, N=5, and N=10 reserve exa
         label: "Stress test capacity",
         capacity: 1,
       }]);
+      await seed(`listingPrivate/${listingId}`, {
+        hostId: users.host.uid,
+        accessInstructions: "Synthetic arrival instructions.",
+        updatedAt: Timestamp.now(),
+      });
       const bookingIds = Array.from({ length: count }, (_, index) =>
         `approval-stress-${count}-${repetition}-booking-${index}`);
       for (let index = 0; index < bookingIds.length; index += 1) {
@@ -3595,10 +3828,24 @@ test("repeated concurrent approval stress runs at N=2, N=5, and N=10 reserve exa
       ));
       assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
       assert.equal(results.filter((result) => result.status === "rejected").length, count - 1);
+      for (const result of results.filter((item) => item.status === "rejected")) {
+        assert.ok(
+          ["functions/aborted", "functions/failed-precondition"].includes(result.reason?.code),
+          `losing approval must return a typed conflict, got ${result.reason?.code || result.reason}`
+        );
+      }
       const bookings = await Promise.all(bookingIds.map((bookingId) => read(`bookings/${bookingId}`)));
       assert.equal(bookings.filter((booking) => booking.status === "approved").length, 1);
       assert.equal(bookings.filter((booking) => booking.status === "pending").length, count - 1);
       assert.equal((await read(`inventoryDays/${resourceId}__2099-08-01`)).reservedCount, 1);
+      for (let index = 0; index < bookingIds.length; index += 1) {
+        const approved = bookings[index].status === "approved";
+        assert.equal(Boolean(await read(`bookingPrivate/${bookingIds[index]}`)), approved);
+        const transitionId = createHash("sha256")
+          .update(`${bookingIds[index]}:approved`)
+          .digest("hex");
+        assert.equal(Boolean(await read(`bookingEvents/${transitionId}`)), approved);
+      }
     }
   }
 });
@@ -3630,6 +3877,7 @@ test("trusted host-role onboarding rejects unverified and signed-out actors and 
 
   await signOut(auth);
   const verifiedUser = await createVerifiedUser("closure-guest-verified@example.test");
+  await admin.auth(adminApp).setCustomUserClaims(verifiedUser.uid, { futureFinanceAdmin: true });
   await seed(`users/${verifiedUser.uid}`, {
     email: "closure-guest-verified@example.test",
     role: "guest",
@@ -3640,6 +3888,29 @@ test("trusted host-role onboarding rejects unverified and signed-out actors and 
   const verifiedResult = await roleCallable({});
   assert.equal(verifiedResult.data.role, "host");
   assert.equal((await read(`users/${verifiedUser.uid}`)).role, "host");
+  const refreshedHostClaims = (await getIdTokenResult(auth.currentUser, true)).claims;
+  assert.equal(refreshedHostClaims.futureFinanceAdmin, true);
+  assert.notEqual(refreshedHostClaims.host, true);
+});
+
+test("trusted host-role onboarding preserves owner claims and owner authorization", async () => {
+  await admin.auth(adminApp).setCustomUserClaims(users.owner.uid, {
+    owner: true,
+    futureFinanceAdmin: true,
+  });
+  await signIn(users.owner);
+  const ownerClaimsBefore = (await getIdTokenResult(auth.currentUser, true)).claims;
+  assert.equal(ownerClaimsBefore.owner, true);
+  assert.equal(ownerClaimsBefore.futureFinanceAdmin, true);
+
+  const roleCallable = httpsCallable(functions, "requestHostRole");
+  const result = await roleCallable({});
+  assert.equal(result.data.role, "owner");
+  assert.equal((await read(`users/${users.owner.uid}`)).role, "guest");
+
+  const ownerClaimsAfter = (await getIdTokenResult(auth.currentUser, true)).claims;
+  assert.equal(ownerClaimsAfter.owner, true);
+  assert.equal(ownerClaimsAfter.futureFinanceAdmin, true);
 });
 
 test("closure numeric limits reject oversized counts, budgets, and additional RV profiles", async () => {
@@ -3688,16 +3959,59 @@ test("closure numeric limits reject oversized counts, budgets, and additional RV
   assert.equal(stored.additionalRvs.length, 10);
 });
 
-test("reserved document identifiers and fail-closed typeless bookings are rejected", async () => {
+test("all affected callables reject reserved document identifiers without partial writes", async () => {
   await signIn(users.host);
-  await assert.rejects(
-    () => httpsCallable(functions, "approveBooking")({ bookingId: "bad/id" }),
-    (error) => error.code === "functions/invalid-argument"
-  );
-  await assert.rejects(
-    () => httpsCallable(functions, "cancelBooking")({ bookingId: "bad/id", reopenRequest: false }),
-    (error) => error.code === "functions/invalid-argument"
-  );
+  const invalidIds = [".", "..", "__reserved__", "bad/id"];
+  const callableCases = [
+    ["approveBooking", (id) => ({ bookingId: id })],
+    ["cancelBooking", (id) => ({ bookingId: id, reopenRequest: false })],
+    ["getOrCreateConversation", (id) => ({ bookingId: id })],
+    ["getOrCreateSpotConversation", (id) => ({ responseId: id })],
+    ["closeSpotRequest", (id) => ({ requestId: id })],
+    ["updateListing", (id) => ({
+      schemaVersion: 1,
+      operationId: randomUUID(),
+      listingId: id,
+      expectedRevision: 0,
+      publicPatch: {},
+      privateFields: { accessInstructions: "", exactLocation: null },
+    })],
+  ];
+  const protectedCollections = [
+    "bookings", "conversations", "hostOpportunities", "spotRequests",
+    "listingWriteReceipts",
+  ];
+  const countDocs = async (collectionName) =>
+    (await admin.firestore(adminApp).collection(collectionName).get()).size;
+  const before = Object.fromEntries(await Promise.all(
+    protectedCollections.map(async (name) => [name, await countDocs(name)])
+  ));
+  for (const [callableName, payload] of callableCases) {
+    for (const id of invalidIds) {
+      await assert.rejects(
+        () => httpsCallable(functions, callableName)(payload(id)),
+        (error) => error.code === "functions/invalid-argument",
+        `${callableName} must reject ${JSON.stringify(id)} as invalid-argument`
+      );
+    }
+  }
+  const after = Object.fromEntries(await Promise.all(
+    protectedCollections.map(async (name) => [name, await countDocs(name)])
+  ));
+  assert.deepEqual(after, before, "invalid IDs must not create partial records");
+
+  const missingId = "valid-but-nonexistent-document";
+  for (const [callableName, payload] of callableCases) {
+    await assert.rejects(
+      () => httpsCallable(functions, callableName)(payload(missingId)),
+      (error) => error.code === "functions/not-found",
+      `${callableName} must preserve not-found for valid missing IDs`
+    );
+  }
+});
+
+test("fail-closed typeless bookings are rejected", async () => {
+  await signIn(users.host);
   await seed("listings/typeless-listing", { hostId: users.host.uid, title: "Typeless" });
   await seed("bookings/typeless-booking", {
     listingId: "typeless-listing",
@@ -3788,4 +4102,49 @@ test("property-local cancellation uses calendar dates across DST transitions", (
   assert.deepEqual(inventoryCore.dateRange("2027-03-13", "2027-03-15", 400), [
     "2027-03-13", "2027-03-14",
   ]);
+});
+
+test("H1-H14 historical dry-run scans synthetic emulator records without changing them", async () => {
+  const fixtures = [
+    ["listings/h1-missing-type", { hostId: users.host.uid }],
+    ["bookings/h2-missing-type", { status: "pending", listingId: "h1-missing-type" }],
+    ["listingReservations/h4-cancelled", { status: "cancelled" }],
+    ["conversations/h7-legacy", { guestId: users.traveler.uid, hostId: users.host.uid }],
+    ["spotRequests/h8-missing-dates", { status: "open" }],
+    ["bookings/h9-requested", { status: "requested" }],
+    ["hostOpportunities/h10-ended", { responseStatus: "declined" }],
+    ["bookings/h6-historical", {
+      status: "approved",
+      listingId: "h1-missing-type",
+      listingType: "rv_space",
+      bookingType: "RV",
+      guestId: users.traveler.uid,
+      hostId: users.host.uid,
+      checkIn: "2098-01-01",
+      checkOut: "2098-01-03",
+      cancellationTimeZone: "UTC",
+    }],
+    ["inventoryDays/h13-missing-resource", { reservedCount: 1 }],
+    ["spotRequests/h14-closed", { status: "closed", closureReason: "booking_approved" }],
+  ];
+  for (const [path, data] of fixtures) await seed(path, data);
+  const before = await Promise.all(fixtures.map(async ([path]) => [path, await read(path)]));
+
+  const report = await scanHistoricalRecords(
+    admin.firestore(adminApp),
+    new Date("2099-01-01T00:00:00.000Z"),
+  );
+  assert.equal(report.mode, "dry-run");
+  assert.equal(report.mutationCount, 0);
+  for (const marker of ["H1 ", "H2 ", "H3 ", "H4 ", "H5 ", "H6 ", "H7 ",
+    "H8 ", "H9 ", "H10 ", "H11 ", "H12 ", "H13 ", "H14 "]) {
+    assert.ok(report.h1_h14.some((condition) => condition.startsWith(marker)), marker);
+  }
+  assert.deepEqual(report.findings["H1 missing listingType"], ["h1-missing-type"]);
+  assert.deepEqual(report.findings["H3 missing listingPrivate"], ["h1-missing-type"]);
+  assert.equal(report.legacyBookingEligibilityById["h2-missing-type"].eligible, false);
+  assert.deepEqual(report.findings["H14 legacy closed Request a Spot"], ["h14-closed"]);
+
+  const after = await Promise.all(fixtures.map(async ([path]) => [path, await read(path)]));
+  assert.deepEqual(after, before);
 });

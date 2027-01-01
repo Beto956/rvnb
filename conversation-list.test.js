@@ -10,6 +10,7 @@ function loadConversationList() {
   const calls = [];
   const firestore = {
     collection: (db, name) => ({ kind: "collection", db, name }),
+    doc: (db, collectionName, id) => ({ kind: "document", db, collectionName, id }),
     where: (field, op, value) => ({ kind: "where", field, op, value }),
     orderBy: (field, direction) => ({ kind: "orderBy", field, direction }),
     limit: (count) => ({ kind: "limit", count }),
@@ -18,7 +19,13 @@ function loadConversationList() {
       calls.push(built);
       return firestore.__results.shift();
     },
+    getDoc: async (reference) => {
+      firestore.__directReads.push(reference);
+      return firestore.__directResult;
+    },
     __results: [],
+    __directReads: [],
+    __directResult: null,
   };
   const exports = {};
   const file = "src/lib/conversation-list.ts";
@@ -77,20 +84,47 @@ test("FD-003C: merged conversations are de-duplicated and ordered consistently a
   assert.equal(normalized.lastMessageAt, 0);
 });
 
-test("closure: legacy conversations without lastMessageAt remain discoverable and direct lookup resolves", () => {
-  const { normalizeConversation, mergeConversations, conversationRoleFallbackQueries } = loadConversationList();
-  const legacy = normalizeConversation("legacy-1", {
+test("closure: legacy conversations without lastMessageAt appear in participant lists and direct links resolve safely", async () => {
+  const {
+    loadConversationPage,
+    loadConversationById,
+    conversationRoleFallbackQueries,
+    firestore,
+    calls,
+  } = loadConversationList();
+  const legacyData = {
     guestId: "u",
     hostId: "h",
     contextType: "booking",
-  });
-  assert.equal(legacy.lastMessageAt, 0);
-  assert.deepEqual(ids(mergeConversations([[legacy]])), ["legacy-1"]);
-  const { firestore } = loadConversationList();
+  };
+  firestore.__results.push(
+    snapshot([]),
+    snapshot([]),
+    snapshot([["legacy-1", legacyData]]),
+    snapshot([]),
+  );
+  const page = await loadConversationPage("db", "u", 50);
+  assert.deepEqual(ids(page.items), ["legacy-1"]);
+  assert.equal(page.items[0].lastMessageAt, 0);
+  assert.equal(page.hasMore, false);
+  assert.equal(calls.length, 4, "ordered and fallback queries run for both participant roles");
+
   const fallback = conversationRoleFallbackQueries("db", "u", 50);
   assert.equal(fallback.length, 2);
   assert.ok(fallback[0].constraints.some((constraint) => constraint.kind === "where"));
   assert.ok(fallback[0].constraints.some((constraint) => constraint.kind === "limit"));
+
+  firestore.__directResult = {
+    id: "legacy-1",
+    exists: () => true,
+    data: () => legacyData,
+  };
+  const direct = await loadConversationById("db", "u", "legacy-1");
+  assert.equal(direct.id, "legacy-1");
+  assert.equal(direct.lastMessageAt, 0);
+  assert.equal(await loadConversationById("db", "other", "legacy-1"), null, "non-participants are rejected");
+  assert.equal(await loadConversationById("db", "u", "bad/id"), null, "path separators are rejected");
+  assert.equal(firestore.__directReads.length, 2, "invalid IDs do not trigger document reads");
 });
 
 test("FD-003C: a user with more than one page of conversations still receives the newest and can load more", async () => {

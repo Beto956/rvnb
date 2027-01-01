@@ -138,6 +138,11 @@ function buildListingEditPatch(
     }
   }
 
+  if (initial.listingType === "host_rv"
+    && (values.listingType === "cabin" || values.listingType === "mobile_home")) {
+    updates.stayAmenities = nextPublicFields.stayAmenities;
+  }
+
   (["power", "water", "sewer", "laundry"] as const).forEach((field) => {
     if (!(field in updates)
       || updates[field] === null

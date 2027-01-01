@@ -2,6 +2,7 @@
 const { createHash } = require("node:crypto");
 const { FieldValue } = require("firebase-admin/firestore");
 const { createNotification } = require("./notifications");
+const { validateDocumentId } = require("./document-id");
 
 const MESSAGE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MESSAGE_RATE_LIMIT_COUNT = 20;
@@ -31,10 +32,7 @@ function actorId(auth) {
 }
 
 function documentId(value, field) {
-  if (typeof value !== "string" || value.length < 1 || value.length > 150 || value.includes("/")) {
-    fail("invalid-argument", `${field} is invalid.`);
-  }
-  return value;
+  return validateDocumentId(value, field, fail);
 }
 
 function bookingParticipants(booking) {
@@ -114,7 +112,13 @@ async function verifiedSpotResponseParticipants(db, transaction, responseId, kno
   if (listingSnap?.exists && listingSnap.data().hostId !== hostId) {
     fail("failed-precondition", "The response host does not manage its linked listing.");
   }
-  return { participants: { guestId, hostId }, requestId, listingId, bookingId };
+  return {
+    participants: { guestId, hostId },
+    requestId,
+    listingId,
+    bookingId,
+    responseStatus: response.responseStatus || "new",
+  };
 }
 
 function assertParticipant(uid, participants) {
@@ -175,12 +179,6 @@ async function getOrCreateSpotConversation(db, auth, data) {
       transaction.get(responseRef),
       transaction.get(conversationRef),
     ]);
-    if (responseSnap.exists) {
-      const responseStatus = responseSnap.data().responseStatus;
-      if (responseStatus === "declined" || responseStatus === "withdrawn") {
-        fail("failed-precondition", "A declined or withdrawn offer has no eligible conversation.");
-      }
-    }
     const context = await verifiedSpotResponseParticipants(db, transaction, responseId, responseSnap);
     assertParticipant(uid, context.participants);
     if (conversationSnap.exists) {
@@ -193,13 +191,18 @@ async function getOrCreateSpotConversation(db, auth, data) {
         fail("data-loss", "The Request a Spot conversation participant record needs review.");
       }
       // Threads opened before acceptance learn their booking once the offer converts.
-      if (context.bookingId && current.bookingId !== context.bookingId) {
+      if (context.bookingId
+        && current.bookingId !== context.bookingId
+        && !["declined", "withdrawn"].includes(responseSnap.data().responseStatus)) {
         transaction.update(conversationRef, {
           bookingId: context.bookingId,
           updatedAt: FieldValue.serverTimestamp(),
         });
       }
       return;
+    }
+    if (["declined", "withdrawn"].includes(responseSnap.data().responseStatus)) {
+      fail("failed-precondition", "A declined or withdrawn offer has no eligible conversation.");
     }
     transaction.create(conversationRef, {
       contextType: "spot_response",
@@ -231,7 +234,11 @@ async function verifiedConversationParticipants(db, transaction, conversationId,
       || conversation.hostId !== context.participants.hostId) {
       fail("permission-denied", "Request a Spot conversation membership could not be verified.");
     }
-    return { ...context.participants, governingBookingId: context.bookingId };
+    return {
+      ...context.participants,
+      governingBookingId: context.bookingId,
+      governingResponseStatus: context.responseStatus,
+    };
   }
   if (!bookingSnap.exists) fail("not-found", "This conversation is unavailable.");
   const participants = await verifiedBookingParticipants(db, transaction, bookingSnap.data());
@@ -245,7 +252,18 @@ async function verifiedConversationParticipants(db, transaction, conversationId,
 
 // The booking that governs a thread is resolved from the trusted response record, never from
 // the conversation's cached bookingId, so pre-acceptance threads cannot bypass terminal states.
-async function assertMessageThreadWritable(db, transaction, conversation, bookingSnap, governingBookingId) {
+async function assertMessageThreadWritable(
+  db,
+  transaction,
+  conversation,
+  bookingSnap,
+  governingBookingId,
+  governingResponseStatus,
+) {
+  if (conversation.contextType === "spot_response"
+    && ["declined", "withdrawn"].includes(governingResponseStatus)) {
+    fail("failed-precondition", "This conversation is closed to new messages after the response ends.");
+  }
   let booking = bookingSnap.exists ? bookingSnap.data() : null;
   if (conversation.contextType === "spot_response") {
     booking = null;
@@ -302,7 +320,14 @@ async function sendMessage(db, auth, data) {
       fail("already-exists", "This message ID has already been used.");
     }
 
-    await assertMessageThreadWritable(db, transaction, conversation, bookingSnap, participants.governingBookingId);
+    await assertMessageThreadWritable(
+      db,
+      transaction,
+      conversation,
+      bookingSnap,
+      participants.governingBookingId,
+      participants.governingResponseStatus,
+    );
 
     const rateLimit = rateLimitSnap.exists ? rateLimitSnap.data() : {};
     const withinWindow = Number.isSafeInteger(rateLimit.windowStartMillis)
