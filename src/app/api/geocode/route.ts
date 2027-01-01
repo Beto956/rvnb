@@ -37,9 +37,10 @@ function isRateLimited(key: string, max: number): boolean {
 }
 
 function clientIp(req: Request): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  const first = forwarded?.split(",")[0]?.trim();
-  return first || "unknown";
+  const connectingIp = req.headers.get("cf-connecting-ip")
+    ?? req.headers.get("x-real-ip")
+    ?? "unknown";
+  return connectingIp.trim().slice(0, 128) || "unknown";
 }
 
 // Verifies a Firebase ID token with the Identity Toolkit REST API using the

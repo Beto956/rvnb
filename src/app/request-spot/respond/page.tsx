@@ -187,9 +187,7 @@ function RespondToRequestContent() {
         }
         if (!isFinalizedOpenRequest(data)) {
           setLinkedRequest(null);
-          setLinkedRequestMsg(data.status === "pending_confirmation"
-            ? "This request is awaiting another host's confirmation and is not accepting new responses right now."
-            : "This request is not open for host responses.");
+          setLinkedRequestMsg("This request is no longer open for responses.");
           return;
         }
 

@@ -255,10 +255,19 @@ export function buildListingFields(values: ListingFormValues): Record<string, un
     nearbyAttractions: values.nearbyAttractions.trim(),
     ...(values.listingType ? { listingType: values.listingType } : {}),
   };
-  if (isAccommodation(values.listingType)) return {
-    ...common, accommodation: values.accommodation, stayAmenities: values.stayAmenities ?? {},
-    ...amenityProjections(values.stayAmenities ?? {}),
-  };
+  if (isAccommodation(values.listingType)) {
+    const stayAmenities = { ...(values.stayAmenities ?? {}) };
+    if (values.listingType !== "host_rv") {
+      delete stayAmenities.connectedPower;
+      delete stayAmenities.potableWater;
+      delete stayAmenities.sewerConnection;
+      delete stayAmenities.holdingTank;
+    }
+    return {
+      ...common, accommodation: values.accommodation, stayAmenities,
+      ...amenityProjections(stayAmenities),
+    };
+  }
   return {
     ...common,
 

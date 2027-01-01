@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const admin = require("firebase-admin");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { FieldValue } = require("firebase-admin/firestore");
 const inventory = require("./inventory");
 const requestSpot = require("./request-spot");
 const notifications = require("./notifications");
@@ -16,6 +17,9 @@ function callable(operation) {
     try {
       return await operation(request);
     } catch (error) {
+      if (error?.code === 10 || error?.code === "aborted" || error?.code === "ABORTED") {
+        throw new HttpsError("aborted", "The operation changed while it was being submitted. Please review the latest state and retry.");
+      }
       if (error instanceof inventory.InventoryError) {
         throw new HttpsError(error.code, error.message);
       }
@@ -102,6 +106,33 @@ exports.finalizeSpotRequest = onCall(callable((request) =>
 exports.closeSpotRequest = onCall(callable((request) =>
   requestSpot.closeRequest(db, request.auth, request.data)
 ));
+
+exports.requestHostRole = onCall(callable(async (request) => {
+  if (!request.auth) {
+    throw new requestSpot.RequestSpotError("unauthenticated", "Sign in before requesting host access.");
+  }
+  if (request.auth.token?.email_verified !== true) {
+    throw new requestSpot.RequestSpotError("failed-precondition", "Verify your email before requesting host access.");
+  }
+  const uid = request.auth.uid;
+  const userRef = db.collection("users").doc(uid);
+  await db.runTransaction(async (transaction) => {
+    const snap = await transaction.get(userRef);
+    if (!snap.exists) {
+      throw new requestSpot.RequestSpotError("not-found", "Complete initial profile setup before requesting host access.");
+    }
+    const role = snap.data().role;
+    if (role === "owner") {
+      throw new requestSpot.RequestSpotError("failed-precondition", "Owner accounts already have marketplace privileges.");
+    }
+    transaction.update(userRef, {
+      role: "host",
+      hostOnboardingRequestedAt: FieldValue.serverTimestamp(),
+    });
+  });
+  await admin.auth().setCustomUserClaims(uid, { host: true });
+  return { role: "host", hostOnboardingRequested: true };
+}));
 
 exports.saveSpotRequestDraft = onCall(callable((request) =>
   requestSpot.saveDraft(db, request.auth, request.data)

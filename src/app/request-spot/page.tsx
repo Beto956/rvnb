@@ -508,7 +508,9 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
 
   function addAnotherRv() {
     rvStructureTouched.current = true;
-    setAdditionalRvs((prev) => [...prev, createAdditionalRv(prev.length + 1)]);
+    setAdditionalRvs((prev) => prev.length >= 10
+      ? prev
+      : [...prev, createAdditionalRv(prev.length + 1)]);
   }
 
   function removeAdditionalRv(id: string) {
@@ -556,6 +558,7 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
       workersCount,
       rigsCount,
       spotsNeeded,
+      budgetMax: cleanBudget,
       showWorkFields,
       showEmployerFields,
     });
@@ -1352,8 +1355,9 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                       type="button"
                       className={styles.addAnotherButton}
                       onClick={addAnotherRv}
+                      disabled={additionalRvs.length >= 10}
                     >
-                      + Add another RV
+                      {additionalRvs.length >= 10 ? "10 additional RV maximum reached" : "+ Add another RV"}
                     </button>
                   </div>
 
@@ -1472,6 +1476,7 @@ function RequestSpotContent({ requestId }: { requestId: string }) {
                     className={styles.input}
                     type="number"
                     min={0}
+                    max={100000}
                     aria-label="Budget amount"
                     value={budgetAmount}
                     onChange={(e) => setBudgetAmount(e.target.value)}

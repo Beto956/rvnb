@@ -177,7 +177,7 @@ function md02Values(type, size, location) {
         restrictions: "r".repeat(500),
       },
       privateAccessInstructions: "p".repeat(2000),
-      maxLengthFt: 100,
+      maxLengthFt: 50,
       hookups: "Full",
       power30: true,
       power50: true,
@@ -601,6 +601,9 @@ async function configureInventory(listingId, resources, propertyTimeZone = "Amer
   await seed(`listings/${listingId}`, {
     hostId: users.host.uid,
     title: "Emulator inventory listing",
+    listingType: "rv_space",
+    price: 100,
+    pricingType: "Night",
   });
   await signIn(users.host);
   const configure = httpsCallable(functions, "configureListingInventory");
@@ -1781,25 +1784,25 @@ test("trusted draft saves validate complex multi-RV data and protect ownership a
     teamLocation: "County Road 42",
     representativeRole: "Project coordinator",
     workersCount: 20,
-    rigsCount: 20,
+    rigsCount: 11,
     spotsNeeded: 20,
     separateSpotsNeeded: true,
     singleCoordinator: true,
     stayDurationType: "Long-term",
     primaryRv: rv(0),
     moreThanOneRv: true,
-    additionalRvs: Array.from({ length: 19 }, (_, index) => rv(index + 1)),
+    additionalRvs: Array.from({ length: 10 }, (_, index) => rv(index + 1)),
     hookupsNeeded: "Full",
     budgetMax: 35000,
     budgetPeriod: "Month",
-    rvDetails: "Twenty RVs, with individual site access and reliable utility capacity.",
+    rvDetails: "Eleven RVs, with individual site access and reliable utility capacity.",
     note: "The project may extend if the next phase is approved.",
   };
   await signIn(users.traveler);
   const save = httpsCallable(functions, "saveSpotRequestDraft");
   await save({ requestId: "complex-multi-rv-draft", draft });
   const first = await read("spotRequests/complex-multi-rv-draft");
-  assert.equal(first.additionalRvs.length, 19);
+  assert.equal(first.additionalRvs.length, 10);
   assert.equal(first.createdAt.toMillis() > 0, true);
 
   await assert.rejects(
@@ -1843,7 +1846,7 @@ test("trusted draft saves validate complex multi-RV data and protect ownership a
   assert.equal(source.status, "open");
   assert.equal(projection.status, "open");
   assert.equal(projection.note, source.note);
-  assert.equal(source.additionalRvs.length, 19);
+  assert.equal(source.additionalRvs.length, 10);
 });
 
 test("legacy Request a Spot drafts retain RV data through untouched, repeated, and selective trusted saves", async () => {
@@ -1968,6 +1971,13 @@ test("booking inquiries and declines create private, idempotent recipient notifi
   assert.equal(first.data.bookingId, inquiry.bookingId);
   const booking = await read(`bookings/${inquiry.bookingId}`);
   assert.equal(booking.status, "pending");
+  assert.equal(booking.cancellationPolicyVersion, "phase2-inquiry-v1");
+  assert.equal(
+    booking.cancellationPolicySnapshot,
+    "Phase 2 is an inquiry/reservation workflow with no online payment capture. " +
+      "Approved stays may be cancelled before the property-local check-in date. " +
+      "Pending requests may be cancelled or withdrawn; early departure, refunds, and live-money terms remain outside this interim policy."
+  );
   const pendingEvent = await read(`bookingEvents/${bookingEventId(inquiry.bookingId, "pending")}`);
   assert.equal(pendingEvent.previousStatus, null);
   assert.equal(pendingEvent.status, "pending");
@@ -2479,7 +2489,7 @@ test("FD-001: a decline after the requested dates have passed closes the request
   assert.match(notification.body, /dates have passed/);
   assert.equal(inventoryCore.spotRequestDatesRemainValid({ endDate: "2020-01-03" }, "UTC", Date.now()), false);
   assert.equal(inventoryCore.spotRequestDatesRemainValid({ startDate: "2099-01-01" }, "UTC", Date.now()), true);
-  assert.equal(inventoryCore.spotRequestDatesRemainValid({}, "UTC", Date.now()), true);
+  assert.equal(inventoryCore.spotRequestDatesRemainValid({}, "UTC", Date.now()), false);
 });
 
 test("FD-001: traveler cancellation honours an explicit reopen or close choice and never reopens silently", async () => {
@@ -2551,6 +2561,45 @@ test("FD-001: an explicitly closed request cannot be converted, and hosts cannot
   const ownView = await travelerDb.collection("spotRequestPublic").doc(pendingId).get();
   assert.equal(ownView.data().status, "pending_confirmation", "the requester keeps full visibility of the pending projection");
   assert.equal((await read(`hostOpportunities/${otherResponseId}`)).responseStatus, undefined, "the second offer is preserved while confirmation is pending");
+});
+
+test("FD-002: missing or malformed listing and booking types fail closed", async () => {
+  await seed("listings/fd2-malformed-listing", {
+    hostId: users.host.uid,
+    listingType: "rv_space",
+  });
+  await seed("bookings/fd2-missing-listing-type", {
+    listingId: "fd2-malformed-listing",
+    guestId: users.traveler.uid,
+    hostId: users.host.uid,
+    status: "pending",
+    checkIn: "2099-06-01",
+    checkOut: "2099-06-03",
+  });
+  await assert.rejects(
+    () => invokeAs(users.host, "approveBooking", { bookingId: "fd2-missing-listing-type" }),
+    (error) => error.code === "functions/failed-precondition"
+  );
+  assert.equal((await read("bookings/fd2-missing-listing-type")).status, "pending");
+  await seed("bookings/fd2-missing-booking-type", {
+    listingId: "fd2-malformed-listing",
+    guestId: users.traveler.uid,
+    hostId: users.host.uid,
+    status: "pending",
+    listingType: "rv_space",
+    checkIn: "2099-06-01",
+    checkOut: "2099-06-03",
+  });
+  await seed("listings/fd2-malformed-listing", {
+    hostId: users.host.uid,
+    listingType: "unsupported",
+  });
+  await assert.rejects(
+    () => invokeAs(users.host, "approveBooking", { bookingId: "fd2-missing-booking-type" }),
+    (error) => error.code === "functions/failed-precondition"
+  );
+  assert.equal((await read("bookings/fd2-missing-booking-type")).status, "pending");
+  assert.equal(await read("inventoryDays/fd2-malformed-listing__2099-06-01"), undefined);
 });
 
 test("FD-002: approval is rejected when the listing type no longer matches the inquiry, without reserving or disclosing anything", async () => {
@@ -3067,7 +3116,7 @@ test("availability respects host blocks, checkout-exclusive stays, and cancellat
   assert.equal(booking.status, "cancelled");
   assert.equal(await read("bookingPrivate/checkout-exclusive"), undefined);
   assert.equal(booking.cancellationTimeZone, "America/Chicago");
-  assert.equal(booking.cancellationPolicyVersion, 1);
+  assert.equal(booking.cancellationPolicyVersion, "phase2-inquiry-v1");
   const cancellationNotificationId = notificationIdFor(
     users.host.uid,
     "booking-cancelled:checkout-exclusive"
@@ -3552,6 +3601,178 @@ test("repeated concurrent approval stress runs at N=2, N=5, and N=10 reserve exa
       assert.equal((await read(`inventoryDays/${resourceId}__2099-08-01`)).reservedCount, 1);
     }
   }
+});
+
+test("trusted host-role onboarding rejects unverified and signed-out actors and promotes only verified guests", async () => {
+  const unverifiedCredential = await createUserWithEmailAndPassword(
+    auth,
+    "closure-guest-unverified@example.test",
+    password
+  );
+  await seed(`users/${unverifiedCredential.user.uid}`, {
+    email: "closure-guest-unverified@example.test",
+    role: "guest",
+    createdAt: new Date(),
+  });
+  await signOut(auth);
+  const roleCallableSignedOut = httpsCallable(functions, "requestHostRole");
+  await assert.rejects(
+    () => roleCallableSignedOut({}),
+    (error) => error.code === "functions/unauthenticated"
+  );
+
+  await signInWithEmailAndPassword(auth, "closure-guest-unverified@example.test", password);
+  const unverifiedRoleCallable = httpsCallable(functions, "requestHostRole");
+  await assert.rejects(
+    () => unverifiedRoleCallable({}),
+    (error) => error.code === "functions/failed-precondition"
+  );
+
+  await signOut(auth);
+  const verifiedUser = await createVerifiedUser("closure-guest-verified@example.test");
+  await seed(`users/${verifiedUser.uid}`, {
+    email: "closure-guest-verified@example.test",
+    role: "guest",
+    createdAt: new Date(),
+  });
+  await signIn({ uid: verifiedUser.uid, email: verifiedUser.email, password });
+  const roleCallable = httpsCallable(functions, "requestHostRole");
+  const verifiedResult = await roleCallable({});
+  assert.equal(verifiedResult.data.role, "host");
+  assert.equal((await read(`users/${verifiedUser.uid}`)).role, "host");
+});
+
+test("closure numeric limits reject oversized counts, budgets, and additional RV profiles", async () => {
+  await signIn(users.traveler);
+  const save = httpsCallable(functions, "saveSpotRequestDraft");
+  const base = {
+    requesterId: users.traveler.uid,
+    publicVersion: 2,
+    status: "draft",
+    isFinalized: false,
+    locationText: "Austin",
+    state: "TX",
+    startDate: "2099-06-01",
+    endDate: "2099-06-10",
+    workersCount: 101,
+    rigsCount: 11,
+    spotsNeeded: 101,
+    budgetMax: 100001,
+    additionalRvs: Array.from({ length: 11 }, () => ({
+      rigType: "Travel trailer",
+      rigLength: "32",
+      hookupsPreference: "50A",
+      pullThroughPreference: "Any",
+      laundryNeed: "None",
+      petsTraveling: false,
+    })),
+  };
+  await assert.rejects(
+    () => save({ requestId: "closure-limit-invalid", draft: base }),
+    (error) => error.code === "functions/invalid-argument"
+  );
+  await save({
+    requestId: "closure-limit-valid",
+    draft: {
+      ...base,
+      workersCount: 100,
+      rigsCount: 11,
+      spotsNeeded: 100,
+      budgetMax: 100000,
+      additionalRvs: base.additionalRvs.slice(0, 10),
+    },
+  });
+  const stored = await read("spotRequests/closure-limit-valid");
+  assert.equal(stored.workersCount, 100);
+  assert.equal(stored.budgetMax, 100000);
+  assert.equal(stored.additionalRvs.length, 10);
+});
+
+test("reserved document identifiers and fail-closed typeless bookings are rejected", async () => {
+  await signIn(users.host);
+  await assert.rejects(
+    () => httpsCallable(functions, "approveBooking")({ bookingId: "bad/id" }),
+    (error) => error.code === "functions/invalid-argument"
+  );
+  await assert.rejects(
+    () => httpsCallable(functions, "cancelBooking")({ bookingId: "bad/id", reopenRequest: false }),
+    (error) => error.code === "functions/invalid-argument"
+  );
+  await seed("listings/typeless-listing", { hostId: users.host.uid, title: "Typeless" });
+  await seed("bookings/typeless-booking", {
+    listingId: "typeless-listing",
+    guestId: users.traveler.uid,
+    hostId: users.host.uid,
+    status: "pending",
+    checkIn: "2099-09-01",
+    checkOut: "2099-09-03",
+  });
+  await assert.rejects(
+    () => httpsCallable(functions, "approveBooking")({ bookingId: "typeless-booking" }),
+    (error) => error.code === "functions/failed-precondition"
+  );
+  assert.equal((await read("bookings/typeless-booking")).status, "pending");
+});
+
+test("closure spoofed senderId and forged ledger identity fields are ignored by trusted callables", async () => {
+  await seed("conversations/closure-spoof-thread", {
+    contextType: "booking",
+    bookingId: "closure-spoof-thread",
+    listingId: "closure-spoof-listing",
+    guestId: users.traveler.uid,
+    hostId: users.host.uid,
+    unreadCounts: {},
+  });
+  await seed("bookings/closure-spoof-thread", {
+    listingId: "closure-spoof-listing",
+    guestId: users.traveler.uid,
+    hostId: users.host.uid,
+    status: "approved",
+  });
+  await signIn(users.traveler);
+  const send = httpsCallable(functions, "sendMessage");
+  const messageId = randomUUID();
+  await send({
+    conversationId: "closure-spoof-thread",
+    messageId,
+    senderId: users.host.uid,
+    guestId: users.host.uid,
+    body: "Closure spoof evidence.",
+  });
+  const stored = await read(`conversations/closure-spoof-thread/messages/${messageId}`);
+  assert.equal(stored.senderId, users.traveler.uid);
+
+  await seed("listings/closure-ledger-listing", {
+    hostId: users.host.uid,
+    listingType: "rv_space",
+    availabilityMode: "confirmed_inventory",
+    propertyTimeZone: "America/Chicago",
+  });
+  await seed("listingInventory/closure-ledger-resource", {
+    listingId: "closure-ledger-listing",
+    kind: "unit",
+    label: "Closure unit",
+    capacity: 1,
+    active: true,
+  });
+  await seed("bookings/closure-forged-ledger", {
+    listingId: "closure-ledger-listing",
+    guestId: users.traveler.uid,
+    hostId: users.host.uid,
+    status: "pending",
+    listingType: "rv_space",
+    bookingType: "RV",
+    checkIn: "2099-10-01",
+    checkOut: "2099-10-03",
+  });
+  await invokeAs(users.host, "approveBooking", {
+    bookingId: "closure-forged-ledger",
+    guestId: users.other.uid,
+    hostId: users.other.uid,
+  });
+  const approved = await read("bookings/closure-forged-ledger");
+  assert.equal(approved.guestId, users.traveler.uid);
+  assert.equal(approved.hostId, users.host.uid);
 });
 
 test("property-local cancellation uses calendar dates across DST transitions", () => {

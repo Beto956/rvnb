@@ -268,8 +268,9 @@ function validatePublicFields(data, { create = false } = {}) {
       }
     } else {
       if (data.maxLengthFt !== undefined && (typeof data.maxLengthFt !== "number"
-        || !Number.isFinite(data.maxLengthFt) || data.maxLengthFt < 0)) {
-        fail("invalid-argument", "maxLengthFt is invalid.");
+        || !Number.isFinite(data.maxLengthFt) || !Number.isInteger(data.maxLengthFt)
+        || data.maxLengthFt < 0 || data.maxLengthFt > 50)) {
+        fail("invalid-argument", "Maximum RV length must be a whole number from 0 to 50 feet.");
       }
       if (data.hookups !== undefined && !["Full", "Partial", "None"].includes(data.hookups)) {
         fail("invalid-argument", "hookups is invalid.");

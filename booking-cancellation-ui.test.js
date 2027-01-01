@@ -30,6 +30,10 @@ function renderHarness(filePath, dependencies) {
     },
     "next/link": (props) => ({ type: "a", props }),
     "@/lib/listing-types": { listingTypeLabel: (value) => value || "RV space" },
+    "@/lib/format": {
+      formatUsdFromCents: (cents) => Number.isSafeInteger(cents) ? `$${(cents / 100).toFixed(2)} ` : "N/A",
+      formatUsdFromDollars: (amount) => typeof amount === "number" ? `$${amount.toFixed(2)} ` : "N/A",
+    },
     ...dependencies,
   };
   const styles = new Proxy({}, { get: (_target, key) => String(key) });

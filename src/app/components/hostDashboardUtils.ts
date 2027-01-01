@@ -92,9 +92,10 @@ export function differenceInCalendarDaysInclusive(start: Date, end: Date): numbe
 
 export function formatMoney(value: number): string {
   const safe = Number.isFinite(value) ? value : 0;
-  return safe.toLocaleString(undefined, {
+  return safe.toLocaleString("en-US", {
     style: "currency",
     currency: "USD",
+    minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
 }

@@ -175,6 +175,12 @@ async function getOrCreateSpotConversation(db, auth, data) {
       transaction.get(responseRef),
       transaction.get(conversationRef),
     ]);
+    if (responseSnap.exists) {
+      const responseStatus = responseSnap.data().responseStatus;
+      if (responseStatus === "declined" || responseStatus === "withdrawn") {
+        fail("failed-precondition", "A declined or withdrawn offer has no eligible conversation.");
+      }
+    }
     const context = await verifiedSpotResponseParticipants(db, transaction, responseId, responseSnap);
     assertParticipant(uid, context.participants);
     if (conversationSnap.exists) {

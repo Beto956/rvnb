@@ -8,13 +8,10 @@ import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { useRouter } from "next/navigation";
 import styles from "./signup.module.css";
 
-type Role = "host" | "guest";
-
 export default function SignupPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<Role>("guest");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const [accountCreated, setAccountCreated] = useState(false);
@@ -30,7 +27,7 @@ export default function SignupPage() {
 
       await setDoc(doc(db, "users", cred.user.uid), {
         email: cred.user.email,
-        role,
+        role: "guest",
         createdAt: serverTimestamp(),
       });
 
@@ -113,7 +110,7 @@ export default function SignupPage() {
           <div className={styles.cardHeader}>
             <h2 className={styles.cardTitle}>Create account</h2>
             <p className={styles.cardSub}>
-              Choose your role — you can expand later.
+              Start as a traveler guest. Host access is requested through the verified host onboarding flow.
             </p>
           </div>
 
@@ -141,31 +138,6 @@ export default function SignupPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
-            </div>
-
-            <div className={styles.roleWrap}>
-              <div className={styles.roleLabel}>I am a:</div>
-              <div className={styles.roleRow}>
-                <button
-                  type="button"
-                  onClick={() => setRole("guest")}
-                  className={`${styles.roleBtn} ${
-                    role === "guest" ? styles.roleBtnActive : ""
-                  }`}
-                >
-                  🙋 Guest
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setRole("host")}
-                  className={`${styles.roleBtn} ${
-                    role === "host" ? styles.roleBtnActive : ""
-                  }`}
-                >
-                  🏕️ Host
-                </button>
-              </div>
             </div>
 
             <button

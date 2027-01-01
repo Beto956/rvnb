@@ -46,6 +46,18 @@ export function conversationRoleQueries(db: Firestore, uid: string, pageSize: nu
   ));
 }
 
+// Legacy documents do not match the ordered lastMessageAt query because the sort field is absent.
+// A bounded fallback query discovers those participants without a migration.
+export function conversationRoleFallbackQueries(db: Firestore, uid: string, pageSize: number) {
+  const conversations = collection(db, "conversations");
+  const safePageSize = Number.isInteger(pageSize) && pageSize > 0 ? pageSize : CONVERSATION_PAGE_SIZE;
+  return (["guestId", "hostId"] as const).map((field) => query(
+    conversations,
+    where(field, "==", uid),
+    limit(safePageSize),
+  ));
+}
+
 export function normalizeConversation(id: string, data: Record<string, unknown>): ConversationSummary {
   return {
     id,
@@ -83,11 +95,16 @@ export type ConversationPage = {
 };
 
 export async function loadConversationPage(db: Firestore, uid: string, pageSize: number): Promise<ConversationPage> {
-  const snapshots = await Promise.all(conversationRoleQueries(db, uid, pageSize).map((item) => getDocs(item)));
+  const allQueries = [
+    ...conversationRoleQueries(db, uid, pageSize),
+    ...conversationRoleFallbackQueries(db, uid, pageSize),
+  ];
+  const snapshots = await Promise.all(allQueries.map((item) => getDocs(item)));
   const groups = snapshots.map((snapshot) => snapshot.docs.map((entry: QueryDocumentSnapshot) =>
     normalizeConversation(entry.id, entry.data() as Record<string, unknown>)));
+  const merged = mergeConversations(groups);
   return {
-    items: mergeConversations(groups),
+    items: merged.slice(0, pageSize),
     hasMore: snapshots.some((snapshot) => snapshot.size >= pageSize),
   };
 }

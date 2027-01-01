@@ -6,6 +6,7 @@ import styles from "../account.module.css";
 import type { TripClassification } from "../accountUtils";
 import { listingTypeLabel, type ListingType } from "@/lib/listing-types";
 import BookingAccessInstructions from "./BookingAccessInstructions";
+import { formatUsdFromCents } from "@/lib/format";
 
 export type AccountTrip = {
   listingType?: ListingType | null;
@@ -164,11 +165,11 @@ export default function AccountTripsPanel({ loading, error, trips, cancellingId,
                     <p className={styles.itemText}>
                       {trip.estimatedTotalCents === null
                         ? "Complete pricing estimate requires host confirmation."
-                        : `Known charges estimate: $${(trip.estimatedTotalCents / 100).toFixed(2)} (not a final quote).`}
+                        : `Known charges estimate: ${formatUsdFromCents(trip.estimatedTotalCents)} (not a final quote).`}
                     </p>
                     {trip.refundableDepositCents !== null && trip.refundableDepositCents > 0 && (
                       <p className={styles.itemText}>
-                        Refundable deposit, separate from the estimate: ${(trip.refundableDepositCents / 100).toFixed(2)}.
+                        Refundable deposit, separate from the estimate: {formatUsdFromCents(trip.refundableDepositCents)}.
                       </p>
                     )}
                     {trip.estimateStatus !== null && trip.estimateStatus !== "fixed_estimate" && (

@@ -14,6 +14,7 @@ import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import {
   CONVERSATION_PAGE_SIZE,
+  loadConversationById,
   loadConversationPage,
   type ConversationSummary,
 } from "@/lib/conversation-list";
@@ -72,11 +73,13 @@ function AccountMessagesContent() {
   const [reportReason, setReportReason] = useState<"harassment" | "spam" | "scam" | "private_information" | "other">("other");
   const [reportDetails, setReportDetails] = useState("");
   const [reportMessage, setReportMessage] = useState("");
+  const [directConversation, setDirectConversation] = useState<ConversationSummary | null>(null);
   const visibleConversations = useMemo(
     () => listOwnerUid === currentUid ? conversations : [],
     [conversations, currentUid, listOwnerUid],
   );
-  const selectedConversation = visibleConversations.find((item) => item.id === selectedId);
+  const selectedConversation = visibleConversations.find((item) => item.id === selectedId)
+    || (directConversation?.id === selectedId ? directConversation : null);
   const activeConversationId = selectedConversation?.id || "";
   const unreadTotal = useMemo(() => user
     ? visibleConversations.reduce((sum, item) => sum + (Number.isInteger(item.unreadCounts?.[user.uid])
@@ -113,6 +116,25 @@ function AccountMessagesContent() {
     });
     return () => { active = false; };
   }, [currentUid, loading, listAttempt, conversationPageSize]);
+
+  useEffect(() => {
+    if (!currentUid || !selectedId) {
+      setDirectConversation(null);
+      return;
+    }
+    if (visibleConversations.some((item) => item.id === selectedId)) {
+      setDirectConversation(null);
+      return;
+    }
+    let active = true;
+    loadConversationById(db, currentUid, selectedId).then((conversation) => {
+      if (active) setDirectConversation(conversation);
+    }).catch((error: unknown) => {
+      console.error("[RVNB] Direct conversation lookup failed", error);
+      if (active) setDirectConversation(null);
+    });
+    return () => { active = false; };
+  }, [currentUid, selectedId, visibleConversations]);
 
   useEffect(() => {
     if ((!bookingId && !responseId) || loading || !user) return;

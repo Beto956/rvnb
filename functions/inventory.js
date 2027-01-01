@@ -18,6 +18,11 @@ const MAX_BLOCK_DATES = 90;
 const MAX_RELEVANT_LEGACY_BOOKINGS = 500;
 const BOOKING_INQUIRY_RATE_LIMIT_COUNT = 10;
 const BOOKING_INQUIRY_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const CANCELLATION_POLICY_VERSION = "phase2-inquiry-v1";
+const CANCELLATION_POLICY_TEXT =
+  "Phase 2 is an inquiry/reservation workflow with no online payment capture. " +
+  "Approved stays may be cancelled before the property-local check-in date. " +
+  "Pending requests may be cancelled or withdrawn; early departure, refunds, and live-money terms remain outside this interim policy.";
 const ACCOMMODATION_LISTING_TYPES = ["host_rv", "mobile_home", "cabin"];
 const LISTING_TYPE_LABELS = {
   rv_space: "RV space",
@@ -150,14 +155,41 @@ function expectedBookingTypeFor(listingType) {
 function assertBookingTypeCompatible(booking, listing) {
   const currentType = listing.listingType;
   const recordedType = booking.listingType;
-  if (typeof recordedType === "string" && recordedType !== currentType) {
+  const supportedTypes = ["rv_space", "land_space", "host_rv", "mobile_home", "cabin"];
+  if (typeof currentType !== "string" || !supportedTypes.includes(currentType)) {
+    throw new InventoryError(
+      "failed-precondition",
+      "This listing has missing or unsupported type information. Review or update the listing before approval."
+    );
+  }
+  if (typeof recordedType !== "string" && typeof booking.bookingType !== "string") {
+    throw new InventoryError(
+      "failed-precondition",
+      "This inquiry has missing type information and cannot be approved safely."
+    );
+  }
+  if (typeof recordedType === "string" && (!supportedTypes.includes(recordedType) || recordedType !== currentType)) {
     throw new InventoryError(
       "failed-precondition",
       `This inquiry was made for "${listingTypeLabel(recordedType)}", but the listing is now "`
       + `${listingTypeLabel(currentType)}". Decline it so the traveler can request the current listing.`
     );
   }
+  if (typeof recordedType === "string" && typeof booking.bookingType !== "string") {
+    throw new InventoryError(
+      "failed-precondition",
+      "This inquiry has missing booking type information and cannot be approved safely."
+    );
+  }
   const expectedBookingType = expectedBookingTypeFor(currentType);
+  if (typeof booking.bookingType === "string") {
+    if (booking.bookingType !== "RV" && booking.bookingType !== "LAND" && booking.bookingType !== "RV_PROVIDED") {
+      throw new InventoryError(
+        "failed-precondition",
+        "This inquiry has unsupported accommodation type information."
+      );
+    }
+  }
   if (typeof booking.bookingType === "string" && expectedBookingType
     && booking.bookingType !== expectedBookingType) {
     throw new InventoryError(
@@ -174,7 +206,7 @@ function spotRequestDatesRemainValid(request, timeZone, timestamp) {
   const endDate = isDate(request.endDate) ? request.endDate : null;
   const startDate = isDate(request.startDate) ? request.startDate : null;
   const boundary = endDate || startDate;
-  return boundary === null || boundary >= today;
+  return boundary !== null && boundary >= today;
 }
 
 function bookingLinkedSpotRequestIds(booking) {
@@ -489,6 +521,9 @@ async function getAvailability(db, data) {
       status: availableCount > 0 ? "available" : "unavailable",
       availableCount,
       resources: availability.filter((resource) => resource.availableCount > 0),
+      blockedDates: blockSnaps
+        .map((snapshot, index) => snapshot.exists && snapshot.data().blocked === true ? dates[index] : null)
+        .filter((date) => typeof date === "string"),
       confirmedAt,
       propertyTimeZone: listing.propertyTimeZone,
       localToday: localDateAt(Date.now(), listing.propertyTimeZone),
@@ -793,6 +828,8 @@ async function createBookingInquiry(db, auth, data) {
       petCount,
       additionalVehicleCount,
       nights: dates.length,
+      cancellationPolicyVersion: CANCELLATION_POLICY_VERSION,
+      cancellationPolicySnapshot: CANCELLATION_POLICY_TEXT,
       estimatedTotal: estimate.estimatedTotal,
       estimatedTotalCents: estimate.estimatedTotalCents,
       estimateStatus,
@@ -928,6 +965,14 @@ async function acceptSpotResponse(db, auth, data) {
       throw new InventoryError("already-exists", "A booking inquiry already exists for this accepted response.");
     }
 
+    const linkedTimeZone = isTimeZone(listing.propertyTimeZone) ? listing.propertyTimeZone : "UTC";
+    if (!spotRequestDatesRemainValid(source, linkedTimeZone, Date.now())) {
+      throw new InventoryError(
+        "failed-precondition",
+        "This Request a Spot is expired or undated and can no longer be accepted."
+      );
+    }
+
     const type = listing.listingType;
     const typed = ["rv_space", "land_space", "host_rv", "mobile_home", "cabin"].includes(type);
     const bookingType = type === "land_space" ? "LAND"
@@ -997,6 +1042,8 @@ async function acceptSpotResponse(db, auth, data) {
       checkIn,
       checkOut,
       bookingType,
+      cancellationPolicyVersion: CANCELLATION_POLICY_VERSION,
+      cancellationPolicySnapshot: CANCELLATION_POLICY_TEXT,
       ...(typed ? { listingType: type } : {}),
       ...(guestCount !== undefined && ["host_rv", "mobile_home", "cabin"].includes(type) ? { guestCount } : {}),
       petCount,
@@ -1066,7 +1113,7 @@ async function acceptSpotResponse(db, auth, data) {
 
 async function approveBooking(db, auth, data) {
   const uid = assertVerifiedActor(auth);
-  const bookingId = string(data?.bookingId, 150, "Booking ID");
+  const bookingId = validDocumentId(data?.bookingId, "Booking ID");
   const bookingRef = db.collection("bookings").doc(bookingId);
   let assignedResourceId = "";
   let listingId = "";
@@ -1206,7 +1253,8 @@ async function approveBooking(db, auth, data) {
       hostId: uid,
       guestId,
       cancellationTimeZone: listing.propertyTimeZone,
-      cancellationPolicyVersion: 1,
+      cancellationPolicyVersion: booking.cancellationPolicyVersion || CANCELLATION_POLICY_VERSION,
+      ...(booking.cancellationPolicySnapshot ? {} : { cancellationPolicySnapshot: CANCELLATION_POLICY_TEXT }),
       inventoryReservation: {
         resourceId: selected.id,
         resourceKind: selected.kind,
@@ -1331,7 +1379,7 @@ async function declineBooking(db, auth, data) {
 
 async function cancelBooking(db, auth, data) {
   const uid = assertVerifiedActor(auth);
-  const bookingId = string(data?.bookingId, 150, "Booking ID");
+  const bookingId = validDocumentId(data?.bookingId, "Booking ID");
   const reason = typeof data?.reason === "string" ? data.reason.trim() : "";
   if (reason.length > 500) throw new InventoryError("invalid-argument", "Cancellation notes may not exceed 500 characters.");
   const reopenRequest = data?.reopenRequest;
@@ -1450,7 +1498,8 @@ async function cancelBooking(db, auth, data) {
       cancelledAt: stamp,
       cancellationReason: reason,
       cancellationTimeZone: timeZone,
-      cancellationPolicyVersion: 1,
+      cancellationPolicyVersion: booking.cancellationPolicyVersion || CANCELLATION_POLICY_VERSION,
+      ...(booking.cancellationPolicySnapshot ? {} : { cancellationPolicySnapshot: CANCELLATION_POLICY_TEXT }),
       ...(booking.hostId ? {} : { hostId }),
       ...(booking.guestId ? {} : { guestId }),
     });

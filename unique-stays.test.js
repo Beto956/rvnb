@@ -182,6 +182,8 @@ test("booking panel validates offering and submits trusted inquiry inputs",async
     "next/navigation":{useRouter:()=>({push:()=>{}})},"@/lib/auth-context":{useAuth:()=>({user:{uid:"guest",emailVerified:true}})},
     "@/lib/firebase":{db:{}},"@/lib/listing-types":types,"./listingdetail.module.css":{},
     "@/lib/pricing-estimate":pricing,
+    "@/lib/cancellation-policy":{CANCELLATION_POLICY_SUMMARY:"Interim cancellation policy",CANCELLATION_POLICY_VERSION:"phase2-inquiry-v1"},
+    "@/lib/format":{formatUsdFromDollars:(amount)=>typeof amount==="number"?`$${amount.toFixed(2)}`:"N/A"},
     "@/lib/inventory":{fetchAvailability:async()=>[{listingId:"demo",status:"requires_host_confirmation",availableCount:0,
       resources:[],confirmedAt:null,propertyTimeZone:null,checkedAt:"2099-01-01T00:00:00.000Z"}],
       createBookingInquiry:async data=>{inquiries.push(data);return data.bookingId;}},
@@ -197,6 +199,7 @@ test("booking panel validates offering and submits trusted inquiry inputs",async
     nodes(tree,node=>node.props.id===id)[0].props.onChange({target:{value}});tree=h.render(props);
   }
   const submit=()=>nodes(tree,node=>node.type==="button"&&node.props.children==="Request Booking")[0].props.onClick();
+  const policyCheckbox=()=>nodes(tree,node=>node.type==="input"&&node.props.type==="checkbox")[0];
   await submit();assert.equal(inquiries.length,0);
   nodes(tree,node=>node.props.id==="booking-guests")[0].props.onChange({target:{value:"4"}});
   tree=h.render(props);assert.match(JSON.stringify(tree),/Rent total to be confirmed by host/);
@@ -210,6 +213,9 @@ test("booking panel validates offering and submits trusted inquiry inputs",async
   assert.match(summary,/Electricity includes up to 20 kWh\/night/);
   assert.match(summary,/Refundable deposit, separate from estimate: \$250\.00/);
   assert.match(summary,/this is not a final quote/);
+  const policy=policyCheckbox();
+  policy.props.onChange({target:{checked:true}});
+  tree=h.render(props);
   await Promise.all([submit(),submit()]);assert.equal(inquiries.length,1);
   assert.equal(inquiries[0].guestCount,4);assert.equal(inquiries[0].listingType,"cabin");
   assert.equal(inquiries[0].bookingType,"RV_PROVIDED");assert.equal(inquiries[0].listingId,"demo");
@@ -266,6 +272,7 @@ test("host requests and traveler trips retain offering/guests without turning un
   assert.match(variableHtml,/Refundable deposit, separate from estimate: \$50\.00/);
   const Trips=load("src/app/account/components/AccountTripsPanel.tsx",{
     react:React,"react/jsx-runtime":jsx,"next/link":"a","../account.module.css":{},"@/lib/listing-types":types,
+    "@/lib/format":{formatUsdFromCents:(cents)=>Number.isSafeInteger(cents)?`$${(cents/100).toFixed(2)}`:"N/A"},
     "./BookingAccessInstructions":()=>null,
   }).default;
   const trips=renderToStaticMarkup(React.createElement(Trips,{loading:false,error:"",trips:[{...row,listingId:"demo",

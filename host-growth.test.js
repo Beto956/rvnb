@@ -193,8 +193,8 @@ test("demo-only rules: deployed gate denies submission; prospective contract enf
     await assertFails(fs.setDoc(fs.doc(env.authenticatedContext("owner").firestore(),"hostGrowthRegistrations","owner__proposed"),payload()));
     await env.cleanup();
     env=await initializeTestEnvironment({projectId:"demo-rvnb-rules-test",firestore:{rules:source.replace(marker,marker.replace("false","true"))}});
-    const owner=env.authenticatedContext("owner").firestore();
-    const other=env.authenticatedContext("other").firestore();
+    const owner=env.authenticatedContext("owner",{email_verified:true}).firestore();
+    const other=env.authenticatedContext("other",{email_verified:true}).firestore();
     const anon=env.unauthenticatedContext().firestore();
     const ref=fs.doc(owner,"hostGrowthRegistrations","owner__proposed");
     await env.withSecurityRulesDisabled(async context=>{

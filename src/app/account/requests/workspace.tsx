@@ -27,7 +27,11 @@ const REQUEST_FILTERS = {
 
 type RequestFilter = "All" | keyof typeof REQUEST_FILTERS;
 
-function HostResponseCard({ response, request }: { response: HostResponse; request: MyRequest }) {
+function HostResponseCard({ response, request, onAccepted }: {
+  response: HostResponse;
+  request: MyRequest;
+  onAccepted: () => void;
+}) {
   const [profile, setProfile] = useState<"loading" | "public" | "unavailable" | "error">("loading");
   const [attempt, setAttempt] = useState(0);
   const [checkIn, setCheckIn] = useState(request.startDate);
@@ -66,6 +70,7 @@ function HostResponseCard({ response, request }: { response: HostResponse; reque
       setAcceptMessage(result.duplicate
         ? "This response already has a booking inquiry."
         : "Booking inquiry sent. The host must still review and approve it; no dates are reserved yet.");
+      onAccepted();
     } catch (error) {
       console.error("[RVNB] Request a Spot response acceptance failed", error);
       setAcceptMessage(error instanceof Error ? error.message : "The response could not be accepted. Refresh and try again.");
@@ -143,7 +148,11 @@ function HostResponseCard({ response, request }: { response: HostResponse; reque
   </article>;
 }
 
-function ResponsePanel({ uid, request }: { uid: string; request: MyRequest }) {
+function ResponsePanel({ uid, request, onAccepted }: {
+  uid: string;
+  request: MyRequest;
+  onAccepted: () => void;
+}) {
   const [attempt, setAttempt] = useState(0);
   const [result, setState] = useState<{ attempt: number; loading: boolean; error: string; items: HostResponse[] }>({ attempt: -1, loading: true, error: "", items: [] });
   const state = result.attempt === attempt ? result : { loading: true, error: "", items: [] };
@@ -167,7 +176,7 @@ function ResponsePanel({ uid, request }: { uid: string; request: MyRequest }) {
     {request.status === "closed" && <p className={styles.notice}>{spotRequestClosureLabel(request.closureReason)}{request.closureReason ? " Hosts cannot submit new responses; existing responses remain available here." : ""}</p>}
     {state.loading ? <p role="status">Loading host responses...</p> : state.error ? <div role="alert"><p>{state.error}</p><button className={styles.outline} onClick={() => setAttempt((value) => value + 1)}>Retry responses</button></div> :
       <><p className={styles.muted}>{state.items.length} host {state.items.length === 1 ? "response" : "responses"}</p>
-        {state.items.length ? state.items.map((response) => <HostResponseCard key={response.id} response={response} request={request} />) : <div className={styles.empty}><h3>No responses yet</h3><p>Hosts have not responded to this request yet.</p></div>}</>}
+        {state.items.length ? state.items.map((response) => <HostResponseCard key={response.id} response={response} request={request} onAccepted={onAccepted} />) : <div className={styles.empty}><h3>No responses yet</h3><p>Hosts have not responded to this request yet.</p></div>}</>}
   </>;
 }
 
@@ -261,7 +270,7 @@ function RequestWorkspace({ uid }: { uid: string }) {
       </section>
       <section className={styles.responses} aria-label="Selected request" tabIndex={-1} ref={panelRef}>
         <Link href="/account/requests" className={styles.back} scroll={false}>← Back to requests</Link>
-        {loading ? <p role="status">Loading request...</p> : error ? <p>Responses are unavailable until your requests can be loaded.</p> : selected ? <ResponsePanel key={selected.id} uid={uid} request={selected} /> : requestId ?
+        {loading ? <p role="status">Loading request...</p> : error ? <p>Responses are unavailable until your requests can be loaded.</p> : selected ? <ResponsePanel key={selected.id} uid={uid} request={selected} onAccepted={retry} /> : requestId ?
           <div role={missing === "loading" ? "status" : "alert"}><h2>{missing === "loading" ? "Checking request..." : missing === "missing" ? "Request not found" : missing === "unauthorized" ? "Request unavailable or unauthorized" : "Couldn't load this request"}</h2><p>{missing === "unauthorized" ? "You can only view your own requests. A missing request may also be unavailable." : "Choose a request from your list or try loading again."}</p>{missing !== "loading" && <button className={styles.outline} onClick={retry}>Reload requests</button>}</div> :
             <div className={styles.empty}><h2>Select a request</h2><p>Choose a request to compare its host responses.</p></div>}
       </section>

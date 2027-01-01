@@ -3,7 +3,9 @@ const { FieldValue } = require("firebase-admin/firestore");
 const { isDeepStrictEqual } = require("node:util");
 const { createNotification } = require("./notifications");
 
-const MAX_RV_PROFILES = 20;
+const MAX_ADDITIONAL_RVS = 10;
+const MAX_GUESTS_OR_WORKERS = 100;
+const MAX_BUDGET_USD = 100_000;
 const PUBLIC_FIELDS = [
   "requestType", "locationText", "city", "state", "startDate", "endDate",
   "flexibleDates", "employerName", "teamName", "teamLocation",
@@ -98,7 +100,7 @@ function validatePublicSource(source, uid) {
     fail("failed-precondition", "This request draft has no trusted creation timestamp.");
   }
   if (source.additionalRvs !== undefined) {
-    if (!Array.isArray(source.additionalRvs) || source.additionalRvs.length > MAX_RV_PROFILES) {
+    if (!Array.isArray(source.additionalRvs) || source.additionalRvs.length > MAX_ADDITIONAL_RVS) {
       fail("invalid-argument", "The legacy RV profile list is invalid.");
     }
     source.additionalRvs.forEach(validateRvProfile);
@@ -124,14 +126,17 @@ function validatePublicSource(source, uid) {
   }
   for (const field of ["workersCount", "rigsCount", "spotsNeeded"]) {
     if (source[field] !== undefined
-      && (!Number.isInteger(source[field]) || source[field] < 0 || source[field] > 10000)) {
-      fail("invalid-argument", `${field} is invalid.`);
+        && (!Number.isInteger(source[field]) || source[field] < 0
+          || (field === "workersCount" || field === "spotsNeeded"
+            ? source[field] > MAX_GUESTS_OR_WORKERS
+            : source[field] > MAX_ADDITIONAL_RVS + 1))) {
+        fail("invalid-argument", `${field} must be within the approved marketplace limits.`);
     }
   }
   if (source.budgetMax !== undefined
     && (typeof source.budgetMax !== "number" || !Number.isFinite(source.budgetMax)
-      || source.budgetMax < 0 || source.budgetMax > 1000000000)) {
-    fail("invalid-argument", "budgetMax is invalid.");
+      || source.budgetMax < 0 || source.budgetMax > MAX_BUDGET_USD)) {
+      fail("invalid-argument", "The stay budget must not exceed USD $100,000.");
   }
 }
 
@@ -266,7 +271,7 @@ function requestIdFrom(data) {
 }
 
 async function saveDraft(db, auth, data) {
-  const uid = authenticatedUid(auth, false);
+  const uid = authenticatedUid(auth, true);
   const requestId = requestIdFrom(data);
   const fields = validateDraft(data.draft, uid);
   const requestRef = db.collection("spotRequests").doc(requestId);
@@ -331,7 +336,7 @@ async function finalizeRequest(db, auth, data) {
     if (privateSnap.exists && privateSnap.data().requesterId !== uid) {
       fail("permission-denied", "This request's private details have a different owner.");
     }
-    if (sourceProfiles.size > MAX_RV_PROFILES || publicProfiles.size !== sourceProfiles.size) {
+    if (sourceProfiles.size > MAX_ADDITIONAL_RVS || publicProfiles.size !== sourceProfiles.size) {
       fail("failed-precondition", "Additional RV profiles need review before submission.");
     }
     const publicProfilesById = new Map(publicProfiles.docs.map((profile) => [profile.id, profile.data()]));

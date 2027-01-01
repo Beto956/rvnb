@@ -22,6 +22,7 @@ export function validateRequestDraftInputs(input: {
   spotsNeeded: string;
   showWorkFields: boolean;
   showEmployerFields: boolean;
+  budgetMax?: number;
 }): Record<string, string> {
   const errors: Record<string, string> = {};
   const location = input.locationText.trim();
@@ -57,8 +58,17 @@ export function validateRequestDraftInputs(input: {
   if (notes.length > 500) errors.notes = "Additional notes must be 500 characters or fewer.";
 
   const counts = [input.workersCount, input.rigsCount, input.spotsNeeded];
-  if (!counts.every((value) => value.trim() === "" || (/^\d+$/.test(value.trim()) && Number(value) <= 10000))) {
-    errors.requestCounts = "Worker, RV, and space counts must be whole numbers from 0 to 10,000.";
+  if (!counts.every((value, index) => {
+    if (value.trim() === "") return true;
+    if (!/^\d+$/.test(value.trim())) return false;
+    const count = Number(value);
+    return index === 1 ? count >= 1 && count <= 11 : count >= 0 && count <= 100;
+  })) {
+    errors.requestCounts = "Workers and spaces are limited to 100; the primary RV plus up to 10 additional RVs may be listed.";
+  }
+  if (input.budgetMax !== undefined
+    && (!Number.isFinite(input.budgetMax) || input.budgetMax < 0 || input.budgetMax > 100_000)) {
+    errors.budgetMax = "The stay budget must not exceed USD $100,000.";
   }
   return errors;
 }

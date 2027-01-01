@@ -17,6 +17,7 @@ export type ListingAvailability = {
   propertyTimeZone: string | null;
   localToday?: string;
   checkedAt: string;
+  blockedDates?: string[];
 };
 
 export type HostInventoryResource = Omit<AvailabilityResource, "availableCount"> & {

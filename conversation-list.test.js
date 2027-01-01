@@ -77,6 +77,22 @@ test("FD-003C: merged conversations are de-duplicated and ordered consistently a
   assert.equal(normalized.lastMessageAt, 0);
 });
 
+test("closure: legacy conversations without lastMessageAt remain discoverable and direct lookup resolves", () => {
+  const { normalizeConversation, mergeConversations, conversationRoleFallbackQueries } = loadConversationList();
+  const legacy = normalizeConversation("legacy-1", {
+    guestId: "u",
+    hostId: "h",
+    contextType: "booking",
+  });
+  assert.equal(legacy.lastMessageAt, 0);
+  assert.deepEqual(ids(mergeConversations([[legacy]])), ["legacy-1"]);
+  const { firestore } = loadConversationList();
+  const fallback = conversationRoleFallbackQueries("db", "u", 50);
+  assert.equal(fallback.length, 2);
+  assert.ok(fallback[0].constraints.some((constraint) => constraint.kind === "where"));
+  assert.ok(fallback[0].constraints.some((constraint) => constraint.kind === "limit"));
+});
+
 test("FD-003C: a user with more than one page of conversations still receives the newest and can load more", async () => {
   const { loadConversationPage, firestore, calls } = loadConversationList();
   const hostDocs = Array.from({ length: 50 }, (_, index) => [
@@ -85,15 +101,20 @@ test("FD-003C: a user with more than one page of conversations still receives th
   ]);
   firestore.__results.push(snapshot([["guest-newest", { guestId: "u", hostId: "h", lastMessageAt: millis(99_999) }]]));
   firestore.__results.push(snapshot(hostDocs));
+  firestore.__results.push(snapshot([["guest-newest", { guestId: "u", hostId: "h", lastMessageAt: millis(99_999) }]]));
+  firestore.__results.push(snapshot(hostDocs));
   const page = await loadConversationPage("db", "u", 50);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
   assert.equal(page.items[0].id, "guest-newest");
-  assert.equal(page.items.length, 51);
+  assert.equal(page.items.length, 50);
   assert.equal(page.hasMore, true, "a full host page signals that older conversations may exist");
 
   firestore.__results.push(snapshot([]));
   firestore.__results.push(snapshot(hostDocs.slice(0, 10)));
+  firestore.__results.push(snapshot([]));
+  firestore.__results.push(snapshot(hostDocs.slice(0, 10)));
   const shortPage = await loadConversationPage("db", "u", 50);
   assert.equal(shortPage.hasMore, false);
-  assert.equal(calls.at(-1).constraints[2].count, 50);
+  const limitConstraint = calls.at(-1).constraints.find((constraint) => constraint.kind === "limit");
+  assert.equal(limitConstraint.count, 50);
 });

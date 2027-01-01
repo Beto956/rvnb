@@ -635,12 +635,12 @@ test("approved participants can read an absent private snapshot without exposing
   await assertFails(getDoc(doc(dbAsHost(), `bookingPrivate/${pendingBookingId}`)));
 });
 
-test("users can access only their own profile and can upgrade guest to host", async () => {
+test("users can access only their own profile and cannot self-upgrade guest to host", async () => {
   const guestDb = dbAsGuest();
   await assertSucceeds(getDoc(doc(guestDb, "users/guest-1")));
   await assertFails(getDoc(doc(guestDb, "users/other-1")));
   await assertFails(updateDoc(doc(guestDb, "users/other-1"), { role: "host" }));
-  await assertSucceeds(updateDoc(doc(guestDb, "users/guest-1"), { role: "host" }));
+  await assertFails(updateDoc(doc(guestDb, "users/guest-1"), { role: "host" }));
   await assertFails(updateDoc(doc(guestDb, "users/guest-1"), { email: "spoof@example.com" }));
 });
 
@@ -649,7 +649,7 @@ test("users can create their own profile but cannot spoof another profile", asyn
   await assertFails(setDoc(doc(dbAsGuest(), "users/not-guest"), { role: "guest", email: "new@example.com", createdAt: new Date() }));
 });
 
-test("host upgrade preserves account creation time and all other profile fields", async () => {
+test("host upgrade must use the trusted server path", async () => {
   const ref = doc(dbAsGuest(), "users", users.guest.uid);
   const before = (await getDoc(ref)).data();
   // This was the old HostGuard payload: changing createdAt makes it invalid.
@@ -658,10 +658,9 @@ test("host upgrade preserves account creation time and all other profile fields"
     role: "host",
     createdAt: serverTimestamp(),
   }, { merge: true }));
-  await assertSucceeds(updateDoc(ref, { role: "host" }));
+  await assertFails(updateDoc(ref, { role: "host" }));
   const after = (await getDoc(ref)).data();
-  assert.equal(after.role, "host");
-  assert.deepEqual({ ...after, role: before.role }, before);
+  assert.equal(after.role, before.role);
 });
 
 function memberProfile(overrides = {}) {
@@ -1425,6 +1424,34 @@ test.skip("MD-01 payload acceptance is exercised through trusted callable tests,
   }
 });
 
+test("CPX-AC2: 51-expression padding guard remains executable in emulator", async () => {
+  const rules = fs.readFileSync(path.join(__dirname, "firestore.rules"), "utf8");
+  const helper = "function cpxPadding() {\n      return " +
+    Array.from({ length: 51 }, () => "true").join(" && ") +
+    ";\n    }\n\n";
+  const anchor = "    match /memberProfiles/{userId}";
+  const paddedRules = rules.replace(
+    anchor,
+    helper + anchor
+  ).replace(
+    "allow create: if signedIn()\n        && request.auth.uid == userId",
+    "allow create: if signedIn() && cpxPadding()\n        && request.auth.uid == userId"
+  );
+  const paddedEnv = await initializeTestEnvironment({
+    projectId: "demo-rvnb-cpx-padding-test",
+    firestore: { rules: paddedRules },
+  });
+  try {
+    const db = paddedEnv.authenticatedContext(users.guest.uid, { email_verified: true }).firestore();
+    await assertSucceeds(setDoc(doc(db, "memberProfiles/guest-1"), memberProfile({
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })));
+  } finally {
+    await paddedEnv.cleanup();
+  }
+});
+
 test.skip("MD-01 accommodation acceptance is exercised through trusted callable tests, not Firestore Rules", async () => {
   const { DEFAULT_LISTING_FORM_VALUES, buildListingFields } = applicationListingForm();
   const listingTypes = loadTypeScriptModule("src/lib/listing-types.ts");
@@ -1525,6 +1552,27 @@ test("unverified accounts retain profile access but cannot publish listings, hos
   })));
   await seed("bookings/unverified-host-action", pendingBooking("unverified-host-action"));
   await assertFails(updateDoc(doc(dbAsUnverified(users.host), "bookings/unverified-host-action"), { status: "declined", declinedAt: new Date() }));
+});
+
+test("closure: unverified users cannot publish community or intake submissions", async () => {
+  const unverified = dbAsUnverified({ uid: "unverified-community", email: "community-unverified@example.com" });
+  await assertFails(setDoc(doc(unverified, "communityPosts/unverified-post"), {
+    authorId: "unverified-community",
+    authorDisplayName: "Unverified",
+    title: "Synthetic post",
+    body: "Synthetic body",
+    category: "General",
+    status: "active",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  }));
+  await assertFails(setDoc(doc(unverified, "transportRequests/unverified-request"), {
+    requesterId: "unverified-community",
+    origin: "Austin",
+    destination: "Denver",
+    status: "new",
+    createdAt: new Date(),
+  }));
 });
 
 test("booking inquiry creation is restricted to the trusted Functions boundary", async () => {

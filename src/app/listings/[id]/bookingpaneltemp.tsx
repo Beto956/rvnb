@@ -13,6 +13,8 @@ import styles from "./listingdetail.module.css";
 import { capacity, inquiryBookingType, inquiryNights, isAccommodation, listingTypeLabel, listingType as readListingType, type ListingType } from "@/lib/listing-types";
 import { createBookingInquiry, fetchAvailability, type ListingAvailability } from "@/lib/inventory";
 import { calculatePricingEstimate, normalizePricingDetails, type PricingDetails } from "@/lib/pricing-estimate";
+import { CANCELLATION_POLICY_SUMMARY, CANCELLATION_POLICY_VERSION } from "@/lib/cancellation-policy";
+import { formatUsdFromDollars } from "@/lib/format";
 
 type BookingType = "RV" | "LAND" | "RV_PROVIDED";
 
@@ -51,9 +53,11 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
   const [petCount, setPetCount] = useState(0);
   const [additionalVehicleCount, setAdditionalVehicleCount] = useState(0);
   const [availability, setAvailability] = useState<ListingAvailability | null>(null);
+  const blockedDates = availability?.blockedDates ?? [];
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
   const [availabilityError, setAvailabilityError] = useState("");
   const [requestedResourceId, setRequestedResourceId] = useState("");
+  const [cancellationPolicyAccepted, setCancellationPolicyAccepted] = useState(false);
   const locked = useRef(false);
   const pendingInquiryRef = useRef<{ fingerprint: string; bookingId: string } | null>(null);
   const accommodationMode = isAccommodation(listingType);
@@ -132,6 +136,10 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
     }
     if (!user.emailVerified) {
       setMessage("Verify your email before sending a booking inquiry. Visit your account to resend the verification email.");
+      return;
+    }
+    if (!cancellationPolicyAccepted) {
+      setMessage("Review and accept the cancellation policy before sending an inquiry.");
       return;
     }
 
@@ -292,17 +300,22 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
 
       <div className={styles.bookingBreakdown}>
         Listed rate: <b>${nightlyPrice} / {priceLabel}</b>. No automatic RV surcharge.
-        {pricing.cleaningFee > 0 && <div>Mandatory cleaning fee: ${pricing.cleaningFee.toFixed(2)}</div>}
-        {pricing.mandatoryFee > 0 && <div>{pricing.mandatoryFeeLabel}: ${pricing.mandatoryFee.toFixed(2)}</div>}
-        {pricing.refundableDeposit > 0 && <div>Refundable deposit (separate): ${pricing.refundableDeposit.toFixed(2)}</div>}
-        {pricing.petFee > 0 && <div>Optional pet fee: ${pricing.petFee.toFixed(2)} per pet</div>}
-        {pricing.additionalVehicleFee > 0 && <div>Optional additional-vehicle fee: ${pricing.additionalVehicleFee.toFixed(2)} per vehicle</div>}
+        {pricing.cleaningFee > 0 && <div>Mandatory cleaning fee: {formatUsdFromDollars(pricing.cleaningFee)}</div>}
+        {pricing.mandatoryFee > 0 && <div>{pricing.mandatoryFeeLabel}: {formatUsdFromDollars(pricing.mandatoryFee)}</div>}
+        {pricing.refundableDeposit > 0 && <div>Refundable deposit (separate): {formatUsdFromDollars(pricing.refundableDeposit)}</div>}
+        {pricing.petFee > 0 && <div>Optional pet fee: {formatUsdFromDollars(pricing.petFee)} per pet</div>}
+        {pricing.additionalVehicleFee > 0 && <div>Optional additional-vehicle fee: {formatUsdFromDollars(pricing.additionalVehicleFee)} per vehicle</div>}
         {pricing.electricityMode === "included" ? <div>Electricity: included</div>
           : pricing.electricityMode === "capped" ? <div>Electricity: {pricing.includedElectricityKwh} kWh/night included; usage above the cap is variable at ${pricing.electricityRatePerKwh.toFixed(2)}/kWh.</div>
             : <div>Electricity: variable or not confirmed; final usage charges require host confirmation.</div>}
       </div>
 
       <div className={styles.bookingFields}>
+        {blockedDates.length > 0 && (
+          <div className={styles.bookingSub}>
+            Unavailable or blocked nights: {blockedDates.join(", ")}
+          </div>
+        )}
         <label className={styles.label} htmlFor="booking-check-in">Check-in</label>
         <input
           id="booking-check-in"
@@ -436,6 +449,16 @@ export default function BookingPanel({ listingId, hostId, nightlyPrice, priceLab
           </>
         )}
       </div>
+
+      <label className={styles.label}>
+        <input
+          type="checkbox"
+          checked={cancellationPolicyAccepted}
+          onChange={(event) => setCancellationPolicyAccepted(event.target.checked)}
+        />{" "}
+        I reviewed cancellation policy {CANCELLATION_POLICY_VERSION}.
+      </label>
+      <p className={styles.bookingSub}>{CANCELLATION_POLICY_SUMMARY}</p>
 
       <button
         type="button"

@@ -8,10 +8,11 @@ import {
   doc,
   getDoc,
   setDoc,
-  updateDoc,
   serverTimestamp,
 } from "firebase/firestore";
 import Link from "next/link";
+import { httpsCallable } from "firebase/functions";
+import { functions } from "@/lib/firebase";
 
 type Role = "guest" | "host";
 
@@ -104,10 +105,12 @@ export default function HostGuard({ children, redirectTo }: Props) {
     setError(null);
 
     try {
-      const userRef = doc(db, "users", authUser.uid);
-
-      // The existing account's email and creation timestamp are immutable.
-      await updateDoc(userRef, { role: "host" });
+      if (!authUser.emailVerified) {
+        setError("Verify your email before requesting host access.");
+        return;
+      }
+      const requestHostRole = httpsCallable(functions, "requestHostRole");
+      await requestHostRole({});
 
       if (auth.currentUser?.uid === authUser.uid) setRole("host");
     } catch {

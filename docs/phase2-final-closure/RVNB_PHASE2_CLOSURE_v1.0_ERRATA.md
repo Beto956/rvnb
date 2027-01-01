@@ -1,0 +1,71 @@
+# RVNB — Phase 2 Closure v1.0 Errata
+
+- Candidate: `83948d80084b56dcf96470dfeaa6f6f93ea27993`. No matrix result changed, and nothing proposed is marked implemented.
+- Based on the Auditor's `RVNB_PHASE2_THREE_WAY_RECONCILIATION_v1.0.md` and section 7 (D2–D6) of the Developer's implementation sequence.
+- `RVNB_PHASE2_CLOSURE_IMPLEMENTATION_SEQUENCE_v1.0.md` was written by the **Developer** and copied unchanged. Its sha256 is `49f98c78a84d7463763b8c644b8019a1a70d7f9149d3cb72d5d5155e85a8c65a`. The Developer should read it together with this errata.
+- `RVNB_PHASE2_FINAL_ACCEPTANCE_MATRIX_v1.0.csv` is written by the **Auditor**. It was not copied or edited, because the Auditor will regenerate it from the revised task register. The mapping below refers to the previous Auditor matrix, sha256 `996628685d4262e1b82eb5fda2193f7318ca0ae998323634110137ce45800fd8`.
+- Existing task IDs were not renumbered. The register grows from 48 to 53 tasks.
+
+## 1. New task IDs and where to reference them
+
+| New task | Covers | Auditor matrix rows | Developer sequence milestones |
+|---|---|---|---|
+| CP-01-10 | Listing writer `functions/listings.js`: P2-S2 / C-54 / GROK-010 | No original row (finding only; track under new findings). | **M2** Listing editor and writer, alongside CP-01-03. Also add to section 4 (`functions/listings.js`), section 5 verification (functions suite), and section 7 reconciliation table. |
+| CP-01-11 | `firestore.rules`: GROK-003, GROK-004 | No original row (finding only; track under new findings). Related verification remains in CP-07-02, which now depends on CP-01-11. | **M5** Rules and security, alongside CP-02-05. Also add to section 4 (`firestore.rules`), section 5 (Reviewer rules suite), and the reconciliation table. |
+| CP-01-12 | Reliability hardening: GROK-005, GROK-006, GROK-007, GROK-008, GROK-011 | No original row (finding only; track under new findings). P2-AUTH-23 and P2-PRIV-04 stay mapped to CP-02-09 as before. | **M6** Reliability and platform hardening (GROK-006, GROK-007, GROK-008, GROK-011). **M1** for GROK-005 in `functions/inventory.js`. **M2** and **M7** for any GROK-007 idempotency edits to `edit/page.tsx` and `bookingpaneltemp.tsx`. Also add to section 4 for each affected file, section 5 verification, and the reconciliation table. |
+| CP-01-13 | Messaging `functions/messaging.js`: GROK-106 | **DEV-A14**, replacing CP-01-08 there. Related verification remains in CP-07-04, which now depends on CP-01-13. | **M3** Messaging, alongside CP-01-01. Also add to section 4 (`functions/messaging.js`), section 5 verification, and the reconciliation table. |
+| CP-02-15 | Add approved role matrix and per-collection permission matrix to repo docs (P2-AUTH-01, P2-AUTH-15) | **P2-AUTH-01** (add to CP-02-01) and **P2-AUTH-15** (add to CP-02-02). Add founder decisions FD-P2-02 and FD-P2-03 to both rows. | **MD** Docs and decisions (draft), finalized after **M5** Rules and security and the section **5** verification of CP-02-01 and CP-02-02, before **CP-07-08**. Add dependencies FD-P2-02 and FD-P2-03 to section 2 (Step 0), add the new docs file to section 4, and add the task to the reconciliation table. |
+
+Retained **CP-01-08** now covers only booking lifecycle: GROK-104, P2-S4/GROK-105, and P2-S1/C-55/GROK-009. Primary milestone **M1**. The P2-S1 identifier checks are applied in **M2** (`functions/listings.js`) and **M3** (`functions/messaging.js`), still under CP-01-08. Remove CP-01-08 from M5 and M6.
+
+In the sequence, update section 2 (tasks that can start regardless of decisions), M1/M2/M3/M5/M6, section 4, the cross-milestone note, the verification table, the reconciliation table, and D4 accordingly. The input hash for Sage's task register and the count of 48 tasks describe the previous version.
+
+## 2. Matrix rows whose task mapping changes
+
+| Matrix row | Previous Auditor matrix | Regenerated matrix should reference |
+|---|---|---|
+| DEV-A14 | CP-01-01; CP-01-08 | CP-01-01; CP-01-13 |
+| P2-AUTH-01 | CP-02-01 | CP-02-01; CP-02-15 |
+| P2-AUTH-15 | CP-02-02 | CP-02-02; CP-02-15 |
+
+Also update `Closure_Classifications` for P2-AUTH-01 and P2-AUTH-15 to include MANDATORY IMPLEMENTATION. CPX-AC1 remains mapped only to CP-02-02.
+
+## 3. Changes to existing tasks
+
+22 field changes to task text are listed below. In addition, 42 Blocks values written as Y, N or with a qualifier were normalized to plain Yes or No. A new **Notes** column holds qualifier text and split/dependency notes. The only qualifier was CP-02-03, Blocks Phase 2: "Y (unless covered by recorded decision, per Sage blocker 6)", now Yes, with the qualifier in Notes.
+
+The CP-01-06, CP-03-02 and CP-03-05 paths were checked at `83948d80`. For CP-03-05, `src/app/components/ListingCard.tsx` and `src/app/host/dashboard/page.tsx` do not exist; they were replaced with existing listing, featured-listing and host dashboard files.
+
+| Task | Field | Before | After |
+|---|---|---|---|
+| CP-01-01 | Affected Files or Components | src/lib/conversation-list.ts; src/app/account/messages/page.tsx; functions/messaging.js | src/lib/conversation-list.ts; src/app/account/messages/page.tsx |
+| CP-01-02 | Affected Files or Components | src/app/account/requests/workspace.tsx; src/hooks/use-my-requests.ts | src/app/account/requests/workspace.tsx; src/lib/use-my-requests.ts |
+| CP-01-05 | Required Outcome | Map Firestore ABORTED / contention errors in functions/inventory.js callable wrapper to a typed retryable conflict error (e.g. aborted or failed-precondition with clear code/message). | Map Firestore ABORTED / contention errors in the callable wrapper at functions/index.js:27-40 to a typed retryable conflict error (e.g. aborted or failed-precondition with clear code/message). |
+| CP-01-05 | Affected Files or Components | functions/inventory.js; functions/index.js | functions/inventory.js; functions/index.js:27-40 (callable wrapper) |
+| CP-01-06 | Affected Files or Components | src/app/listings/[id]/page.tsx; src/app/components/BookingForm.tsx | src/app/listings/[id]/page.tsx; src/app/listings/[id]/bookingpaneltemp.tsx |
+| CP-01-08 | Related Original IDs | DEV-A13; DEV-A14 | DEV-A13 |
+| CP-01-08 | Related New Finding IDs | GROK-104; GROK-106; P2-S1; GROK-009; P2-S2; GROK-010; P2-S4; GROK-105; GROK-003; GROK-004; GROK-005; GROK-006; GROK-007; GROK-008 | GROK-104; P2-S4; GROK-105; P2-S1; GROK-009 |
+| CP-01-08 | Problem | Confirmed edge-case and hardening defects: expired open request accepts offer with future stay dates (GROK-104); empty conversation doc created on declined/withdrawn response (GROK-106); reserved Firestore IDs return 500 across 6 callables plus approveBooking and cancelBooking at functions/inventory.js:99-104 where string() does not reject '/' (P2-S1/GROK-009); maxLengthFt unbounded (P2-S2/GROK-010); dateless request reopens (P2-S4/GROK-105); plus static Phase 2 hardening items (GROK-003..008). | An offer can be accepted on an open request whose own dates passed, if the stay dates are future (GROK-104); an undated request reopens on decline or traveler cancel (P2-S4/GROK-105); reserved Firestore IDs return internal 500 across six callables (P2-S1/C-55/GROK-009), including approveBooking and cancelBooking, where functions/inventory.js:99-104 string() does not reject '/'. |
+| CP-01-08 | Required Outcome | Validate request dates before offer acceptance; prevent empty conversation creation on non-active responses; reject reserved Firestore IDs with invalid-argument; bound maxLengthFt; disallow reopening dateless legacy requests without valid dates; address or document GROK-003..008. | Refuse offers on requests whose dates passed; stop reopening undated requests without valid dates; reject reserved Firestore IDs and path separators with invalid-argument in all affected callables. |
+| CP-01-08 | Affected Files or Components | functions/inventory.js; functions/messaging.js; functions/listings.js; functions/request-spot.js; next.config.ts | functions/inventory.js; functions/request-spot.js; functions/listings.js (P2-S1 identifier()); functions/messaging.js (P2-S1 documentId()) |
+| CP-01-08 | Complexity | M | S |
+| CP-01-08 | Acceptance Criteria | All Reviewer probes G104, G106, S1-01..06, S2-01..02, S4-01..02 return typed rejections with zero unintended writes; GROK-003..008 resolved or explicitly accepted in release record. | Reviewer probes G104, S1-01..06, S4-01..02, including approveBooking and cancelBooking with reserved IDs or '/', return typed rejections with zero unintended writes; valid dated requests still work. |
+| CP-01-08 | Required Verification Evidence | Functions emulator regression tests covering G104, G106, S1, S2, S4 plus static/test checks for GROK-003..008. | Functions emulator regression tests for GROK-104, P2-S4 and P2-S1 with valid-input controls. |
+| CP-02-11 | Required Outcome | Per Reviewer CP-02 proposal (sha 890aeb1a) + Auditor amendment: replace numeric listing-rule cost<=950 with (a) 30 worst-case creates + 33 MD-02 edits (incl. real edit-page normalized stayAmenities & type switches) via callables; (b) direct client listing/listingPrivate/receipt writes denied by rules if false; (c) every remaining client-writable rule path accepts its largest valid payload with >=50 extra expressions of padding (951-999 allowed only by written Reviewer+Beto waiver). | Per Reviewer CP-02 proposal (sha 890aeb1a) with final Reviewer-accepted Auditor wording (FD-P2-01): (a) 30 worst-case creates + 33 MD-02 edits (including real edit-page normalized stayAmenities and type switches) pass via callables; (b) direct client writes to listings, listingPrivate, and receipts denied by if false; (c) each of the 16 remaining client-writable rule paths, plus the Storage photo path, accepts its largest valid payload with at least 50 extra expressions of padding, i.e. worst-case cost <= 950. A path landing at 951–999 needs a written waiver from the Reviewer and Beto; 1000 or more fails. |
+| CP-02-12 | Required Outcome | Per Reviewer CP-02 proposal + Auditor amendment: add unskipped guard suite inside npm run test:regression pinning listings/listingPrivate/receipts lockdown, running callable create/edit matrix (incl. edit-page payloads), asserting >=50-expression padding margin on every remaining client-writable rule path, and pinning sha256 of firestore.rules and functions/listings.js. | Per Reviewer CP-02 proposal (sha 890aeb1a) with final Reviewer-accepted Auditor wording (FD-P2-01): The cost guard runs inside npm run test:regression and cannot be skipped or omitted. It fails if any path's measured worst-case cost is over 950, or more than 25 above the cost recorded for that path. It also pins the lockdown, runs the callable create/edit matrix (incl. edit-page payloads), and pins the sha256 of firestore.rules and functions/listings.js. |
+| CP-02-13 | Required Outcome | Per Reviewer CP-02 proposal + Auditor amendment: run mutation proof showing guard fails and restores on (i) relaxing listings if false, (ii) adding padding pushing a client-writable path past its recorded margin or >1000 expressions, (iii) removing listingType-must-stay-typed check in listings.js, (iv) reintroducing RV amenity keys on accommodation type switch. | Per Reviewer CP-02 proposal (sha 890aeb1a) with final Reviewer-accepted Auditor wording (FD-P2-01): Mutation proof that the guard fails and passes again once restored, for: (i) relaxing listings if false; (ii) adding enough expressions to a chosen path to push it past 950, or more than 25 above its recorded cost, whichever is lower — a mutation that leaves the path under both limits does not count; (iii) removing the listingType-typed check in listings.js; (iv) reintroducing RV amenity keys on an accommodation type switch. |
+| CP-02-13 | Acceptance Criteria | Founder approves FD-P2-01; all 4 mutations cause guard FAIL and restore to PASS. | Founder approves FD-P2-01; all 4 mutations cause guard FAIL and restore to PASS. Mutation (ii) pushes a chosen path past 950 or >25 above recorded, whichever is lower. |
+| CP-03-02 | Affected Files or Components | src/lib/format.ts; src/app/account/trips/page.tsx | src/lib/format.ts (new file); src/app/account/components/AccountTripsPanel.tsx; src/app/components/hostDashboardUtils.ts |
+| CP-03-05 | Affected Files or Components | docs/; src/app/components/ListingCard.tsx; src/app/host/dashboard/page.tsx | docs/; src/app/listings/page.tsx; src/app/components/featuredlistingspreview.tsx; src/app/host/page.tsx; src/app/components/hostDashboardUtils.ts:176-205 |
+| CP-07-02 | Dependencies | CP-02-01; CP-02-02; CP-02-05; CP-02-11; CP-02-12 | CP-02-01; CP-02-02; CP-02-05; CP-02-11; CP-02-12; CP-01-11; CP-02-15 |
+| CP-07-03 | Dependencies | CP-01-05; CP-03-02; CP-03-03; CP-03-04; CP-03-06 | CP-01-05; CP-03-02; CP-03-03; CP-03-04; CP-03-06; CP-01-08 |
+| CP-07-04 | Dependencies | CP-01-01; CP-01-08 | CP-01-01; CP-01-08; CP-01-13 |
+
+Other notes added to existing tasks: CP-01-01 (client-only), CP-02-09 (cross-reference for GROK-011), CP-03-07 (SAGE-G1 remains a blocker). GROK-011 is now also in the reliability task CP-01-12, as the Auditor's split grouping names it; CP-02-09 remains a proposed deferred task and the cleanup should be done only once.
+
+## 4. Changes to other Sage documents
+
+- **Decision register:** Preserved the manually edited final CPX wording in lines 41–43. Linked CP-02-15 from FD-P2-02 and FD-P2-03. Added to FD-P2-10 that SAGE-G1 remains a Phase 2 blocker unless Beto approves the deferral.
+- **Closure package:** Updated deliverable ownership and locations, workstream lists, sections A and E, and totals. Updated CPX-AC5(ii) to "past 950 or >25 above recorded, whichever is lower". Stated that SAGE-G1 remains a Phase 2 blocker unless Beto approves deferral FD-P2-10. Section D now lists the 25 `Blocks_Acceptance = Yes` rows that map only to production release conditions: DEV-B1, DEV-B3, DEV-B4, DEV-B5, DEV-B7, DEV-B8, DEV-B9, DEV-B13, DEMO-AC14, P2-PRIV-12, P2-REL-03, P2-REL-04, P2-REL-05, P2-REL-06, P2-REL-07, P2-REL-08, P2-REL-10, P2-REL-12, P2-REL-13, P2-REL-16, P2-REL-20, REL-C1, REL-C2, REL-C4, REL-C6.
+- **Phase 3 checklist:** Linked CP-02-15 to gate 0.2 and the split tasks to gate 1.7.
+- **Checksums:** `SHA256SUMS` regenerated over every file in the folder except itself.

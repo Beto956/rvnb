@@ -199,6 +199,9 @@ test("traveler trips distinguish estimates, unresolved charges, and refundable d
   const listingTypes = load("src/lib/listing-types.ts");
   const Panel = load("src/app/account/components/AccountTripsPanel.tsx", {
     "@/lib/listing-types": listingTypes,
+    "@/lib/format": {
+      formatUsdFromCents: (cents) => Number.isSafeInteger(cents) ? `$${(cents / 100).toFixed(2)}` : "N/A",
+    },
     "./BookingAccessInstructions": () => null,
   }).default;
   const trip = {
